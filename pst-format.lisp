@@ -54,27 +54,6 @@ character past U+FFFF takes two units (a surrogate pair)."
       (loop for unit in (nreverse units) for at from 0 by 2 do (pst-put out at unit 2))
       out)))
 
-(defun pst-utf-16-text (octets &key (start 0) (end (length octets)))
-  "OCTETS from START below END as UTF-16 text, least significant octet first,
-as a Unicode mailbox keeps its strings: a surrogate pair as the one character
-it stands for, a lone surrogate as U+FFFD, an odd octet at the end left out."
-  (declare (type pst-octets octets) (type fixnum start end) (optimize speed))
-  (let ((out (make-string (floor (max 0 (- end start)) 2))) (count 0) (at start))
-    (declare (type fixnum count at))
-    (loop while (< (1+ at) end)
-          do (let ((unit (logior (aref octets at) (ash (aref octets (1+ at)) 8))))
-               (incf at 2)
-               (setf (schar out count)
-                     (cond ((not (<= #xD800 unit #xDFFF)) (code-char unit))
-                           ((and (< unit #xDC00) (< (1+ at) end)
-                                 (<= #xDC00 (logior (aref octets at) (ash (aref octets (1+ at)) 8)) #xDFFF))
-                            (let ((low (logior (aref octets at) (ash (aref octets (1+ at)) 8))))
-                              (incf at 2)
-                              (code-char (+ #x10000 (ash (- unit #xD800) 10) (- low #xDC00)))))
-                           (t (code-char #xFFFD))))
-               (incf count)))
-    (subseq out 0 count)))
-
 (defun pst-groups (list size)
   "LIST cut into lists of at most SIZE elements, in order; NIL for none."
   (loop while list
@@ -150,15 +129,6 @@ four octets at a step."
   "The octet each octet of a data block is written as when the mailbox is
 permuted: the first table of mpbbCrypt, [MS-PST] 5.1 (mpbbR).")
 
-(defun pst-permute (octets)
-  "OCTETS permuted as NDB_CRYPT_PERMUTE writes a data block ([MS-PST] 5.1), a
-new vector."
-  (declare (type pst-octets octets) (optimize speed))
-  (let ((out (pst-octets (length octets))) (table *pst-permutation*))
-    (declare (type (simple-array (unsigned-byte 8) (256)) table))
-    (dotimes (i (length octets) out)
-      (setf (aref out i) (aref table (aref octets i))))))
-
 (defparameter *pst-unpermutation*
   (let ((inverse (make-array 256 :element-type '(unsigned-byte 8))))
     (dotimes (i 256 inverse) (setf (aref inverse (aref *pst-permutation* i)) i)))
@@ -187,14 +157,13 @@ the third table of mpbbCrypt, [MS-PST] 5.1 (mpbbI), the inverse of
   "The middle table of mpbbCrypt, [MS-PST] 5.1 (mpbbS), which NDB_CRYPT_CYCLIC
 passes each octet through between the other two; it is its own inverse.")
 
-(defun pst-unpermute (octets)
-  "OCTETS, a data block NDB_CRYPT_PERMUTE wrote ([MS-PST] 5.1), as they were
-before, in place; returns OCTETS."
-  (declare (type pst-octets octets) (optimize speed))
-  (let ((table *pst-unpermutation*))
-    (declare (type (simple-array (unsigned-byte 8) (256)) table))
-    (dotimes (i (length octets) octets)
-      (setf (aref octets i) (aref table (aref octets i))))))
+(defun pst-substitute (octets table)
+  "OCTETS with each octet put through TABLE, 256 octets, in place: with
+*PST-PERMUTATION* as NDB_CRYPT_PERMUTE writes a data block ([MS-PST] 5.1),
+with *PST-UNPERMUTATION* as it was before. Returns OCTETS."
+  (declare (type pst-octets octets) (type (simple-array (unsigned-byte 8) (256)) table) (optimize speed))
+  (dotimes (i (length octets) octets)
+    (setf (aref octets i) (aref table (aref octets i)))))
 
 (defun pst-cyclic (octets key)
   "OCTETS encoded or decoded in place by NDB_CRYPT_CYCLIC ([MS-PST] 5.2), which
@@ -320,7 +289,7 @@ each string is read once, however many entries name it."
                    (setf (gethash number texts)
                          (let ((size (and (<= (+ number 4) (length strings)) (octets-integer strings number 4))))
                            (and size (<= (+ number 4 size) (length strings))
-                                (pst-utf-16-text strings :start (+ number 4) :end (+ number 4 size)))))))))
+                                (utf-16-text strings :start (+ number 4) :end (+ number 4 size) :whole t))))))))
       (loop for at from 0 to (- (length entries) 8) by 8
             repeat 65536
             do (let* ((number (octets-integer entries at 4))
@@ -381,9 +350,9 @@ it, numbered as NAMES numbers what it stands for: NAMES a table from (GUID .
 NAME) to a number from #x8000, given the next number for one it lacks. A
 named property whose meaning MESSAGE does not give is left out, and so is one
 new to NAMES once every number up to #xFFFF is given (counted in
-*PST-NAMES-LEFT-OUT*)."
+*PST-NAMES-LEFT-OUT*). Time in proportion to its properties and names."
   (labels ((number (own id)
-             (let ((name (cdr (assoc id own))))
+             (let ((name (gethash id own)))
                (and name (or (gethash name names)
                              (if (< (hash-table-count names) #x8000)
                                  (setf (gethash name names) (+ #x8000 (hash-table-count names)))
@@ -396,7 +365,9 @@ new to NAMES once every number up to #xFFFF is given (counted in
                    when new
                      collect (cons (logior (ash new 16) (pst-property-type tag))
                                    (if (pst-message-p value) (pst-renamed value names) value)))))
-    (let ((own (pst-message-names message)))
+    (let ((own (make-hash-table)))
+      ;; the message's own names by number, the first of a number kept as ASSOC found it
+      (loop for (id . name) in (reverse (pst-message-names message)) do (setf (gethash id own) name))
       (make-pst-message :properties (renamed (pst-message-properties message) own)
                         :recipients (mapcar (lambda (recipient) (renamed recipient own))
                                             (pst-message-recipients message))

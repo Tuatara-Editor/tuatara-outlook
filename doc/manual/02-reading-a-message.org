@@ -27,7 +27,7 @@ The message, its attachments, and how to see it as a mail program shows it.
 | ~q~                             | Closes the message, back to the mailbox    |
 |                                 | (or wherever it was opened from).          |
 
-~h~ moves the cursor left, as everywhere.
+In a message, ~h~ moves the cursor left, as everywhere.
 
 #+table: commands outlook-open-attachment-outside outlook-view-pages outlook-view-file-text
 
@@ -42,21 +42,26 @@ opened: a picture, a PDF, a sound, a video or an Office document. That program
 is not shut in the sandbox.
 
 A part that cannot be read (an attachment, a value) is said so in the message,
-in lines that =Reading note= shows when the message is opened. An attachment
+in lines that =Reading note= shows when the message is opened. Only the reader
+of a mailbox writes them. A header of that name a sender wrote is kept as
+=X-Original-Tuatara-Reading-Note= in a message of a mailbox, and shown by its
+own name in a saved mail opened by itself, as any other header. An attachment
 whose contents are missing is a short text of that name saying so.
 
 A message attached to a message is shown as a message. How many levels deep
 this goes is set by =*outlook-nesting-limit*=; deeper ones are listed as not
-read. A message and the messages attached to it and to those are limited to 256,
-so that a small file cannot make the reader take memory or time without end.
+read. The messages attached to a message are limited in number, so that a small
+file cannot make the reader take memory or time without end; chapter 7 gives
+the limits.
 
 ** Seeing a message as it looks
 
 ~C-c p~ in a message draws it as a mail program shows it. Its HTML is laid out
 as on a screen, with its colours, tables and fonts and the pictures it carries
-in their places. Above it are its headers (from, to, subject, dates, attachments)
-as a mail program prints them, and its internet headers, whole as they came, are
-on a page of their own after it. The pages are shown in Tuatara's PDF view, with
+in their places. Above it are its headers (from, to, subject, dates,
+attachments) as a mail program prints them, and its internet headers, whole as
+they came, are on a page of their own after it. The pages are shown in
+Tuatara's PDF view, with
 its keys (zoom, search, the text).
 
 The HTML comes from the message itself: the HTML part of a saved mail, an

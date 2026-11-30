@@ -38,7 +38,15 @@ left out, and the list says so.
 These are not settings:
 
 - a message is read with no more than an eighth of the reader's memory;
-- at most 256 messages attached to a message and to those;
+- at most 256 messages attached to a message of a mailbox and to those, and
+  1,000 items in an Outlook item opened as a file, itself and what is attached
+  to it at every depth; those past the limit are listed as not read;
+- at most 5,000 parts of one message, all its multiparts together; those after
+  are left out, and the message says so;
+- at most 1,000 earlier messages followed from one message by their
+  Message-IDs, however the mailbox links them, beside the 50 whose attachments
+  are looked through (chapter 2);
+- at most 100 problems of one mailbox said in words; the rest are counted;
 - a message of parts within parts is read as deep as twice
   =*outlook-nesting-limit*=;
 - a message or a part has its first 10,000 headers read, or its first megabyte

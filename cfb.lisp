@@ -468,7 +468,8 @@ break, a tab, a dash, a bullet or a quotation mark; NIL for any other word."
 characters: control words left out, but those that break lines and tabs; groups
 that hold no text (*RTF-SKIPPED-GROUPS*, and those marked as ignorable) left
 out; characters given by their number (\\uN, and \\'XX in the document's code
-page) decoded. RTF that keeps HTML (\\fromhtml) gives back that HTML's text,
+page) decoded, a surrogate pair of \\uN as the one character it stands for and
+a half alone as U+FFFD. RTF that keeps HTML (\\fromhtml) gives back that HTML's text,
 read as HTML (HTML-TEXT), its markup taken from where it keeps it, and the HTML
 itself as a second value."
   (let ((out (make-string-output-stream)) (written 0)
@@ -476,16 +477,23 @@ itself as a second value."
         (charset "windows-1252") (html nil)
         ;; the group's state: skipped, skipped as RTF of HTML, characters to skip after \u, star seen
         (skip nil) (html-skip nil) (uc 1) (star nil) (to-skip 0)
+        ;; the first half of a surrogate pair given by \u, until the second comes
+        (high nil)
         ;; groups deeper than 2000 skipped and only counted, so that their closing braces cost nothing
         (stack '()) (depth 0) (deeper 0) (steps 0) (n (length octets)) (i 0))
     (labels ((flush ()
                (when (plusp (fill-pointer pending))
                  (emit (charset-text (coerce pending '(simple-array (unsigned-byte 8) (*))) charset))
                  (setf (fill-pointer pending) 0)))
-             (emit (text)
+             (put (text)
                (when (< written limit)
                  (write-string text out :end (min (length text) (- limit written)))
                  (incf written (length text))))
+             (emit (text)
+               (when high
+                 (setf high nil)
+                 (put (string (code-char #xFFFD))))
+               (put text))
              (text-p () (not (or skip html-skip)))
              (consumed-by-u ()
                (when (plusp to-skip) (decf to-skip) t)))
@@ -528,10 +536,14 @@ itself as a second value."
                                  ((string= word "u")
                                   (flush)
                                   (when (and parameter (text-p))
-                                    (let ((code (if (minusp parameter) (+ parameter 65536) parameter)))
-                                      (emit (string (if (or (<= #xD800 code #xDFFF) (>= code char-code-limit))
-                                                        (code-char #xFFFD)
-                                                        (code-char code))))))
+                                    (let ((code (mod parameter 65536)))
+                                      (cond ((<= #xD800 code #xDBFF) (emit "") (setf high code))
+                                            ((and high (<= #xDC00 code #xDFFF))
+                                             (put (string (code-char (+ #x10000 (ash (- high #xD800) 10)
+                                                                        (- code #xDC00)))))
+                                             (setf high nil))
+                                            ((<= #xDC00 code #xDFFF) (emit (string (code-char #xFFFD))))
+                                            (t (emit (string (code-char code)))))))
                                   (setf to-skip uc))
                                  ((text-p)
                                   (let ((said (rtf-word-text word)))
@@ -557,5 +569,6 @@ itself as a second value."
                         (vector-push-extend c pending))
                       (incf i)))))
       (flush)
+      (emit "")
       (let ((text (get-output-stream-string out)))
         (if html (values (html-text text) text) (string-trim '(#\Newline #\Space) text))))))

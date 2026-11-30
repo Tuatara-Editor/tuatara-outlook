@@ -30,20 +30,23 @@ links to the earlier messages of its conversation, as (ID EARLIER INDEX
 SOURCE): ID its Message-ID; EARLIER the Message-IDs it names, each (ID .
 HEADER), HEADER In-Reply-To or References; INDEX its conversation index in
 hexadecimal and SOURCE where it was read, :HEADER for Thread-Index, :ITEM for
-the Outlook item; each NIL when it has none."
+the Outlook item; each NIL when it has none. An index longer than one of
+*MAILBOX-THREAD-MOST* replies (22 octets and 5 for each) is none: no
+conversation has made it."
   (let* ((header (let ((text (mime-header part "thread-index")))
                    (and text (handler-case (octets-hex (base64-octets (string-octets (string-trim " " text))))
                                (error () nil)))))
          (item (and (null header) (cdr (assoc "outlook conversation-index" fields :test #'string=))))
-         (index (or header item)))
+         (index (let ((index (or header item)))
+                  (and index (<= 44 (length index) (+ 44 (* 10 *mailbox-thread-most*))) index))))
     (list (first (mailbox-message-ids (mime-header part "message-id")))
           (remove-duplicates (append (mapcar (lambda (id) (cons id "In-Reply-To"))
                                              (mailbox-message-ids (mime-header part "in-reply-to")))
                                      (mapcar (lambda (id) (cons id "References"))
                                              (mailbox-message-ids (mime-header part "references"))))
                              :test #'string= :key #'car :from-end t)
-          (and index (>= (length index) 44) (string-downcase index))
-          (and index (>= (length index) 44) (if header :header :item)))))
+          (and index (string-downcase index))
+          (and index (if header :header :item)))))
 
 (defun mailbox-thread-tables (folders)
   "The tables finding the messages of FOLDERS, each (NAME . ITEMS), by their

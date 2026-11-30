@@ -67,7 +67,7 @@ a string, or (:storage . ENTRY)."
                 (unless (and (eql old #x001F) (/= type #x001F))
                   (setf (gethash id table)
                         (cons type (if (= type #x001F)
-                                       (let ((text (pst-utf-16-text raw)))
+                                       (let ((text (utf-16-text raw :whole t)))
                                          (subseq text 0 (or (position (code-char 0) text) (length text))))
                                        raw)))))
                (#x000D (setf (gethash id table) (cons type raw)))))
@@ -119,7 +119,16 @@ WORDS-WHEN-NOT-SET).")
 it at every depth; those past it are listed as not read.")
 
 (defvar *msg-items* nil
-  "While an Outlook item is read, the storages read as items, a list.")
+  "While an Outlook item is read, the storages read as items, a list
+\(WITH-MSG-ITEMS).")
+
+(defmacro with-msg-items ((depth) &body body)
+  "Run BODY, the reading of an Outlook item at DEPTH, with *MSG-ITEMS* a list
+of its own when DEPTH is 0, an item read by itself, else the one its parent's
+reading counts in; returns what BODY returns."
+  (let ((run (gensym "RUN")))
+    `(flet ((,run () ,@body))
+       (if (zerop ,depth) (let ((*msg-items* '())) (,run)) (,run)))))
 
 (defun msg-sender (mail properties codepage)
   "Set who MAIL is from by the item's PROPERTIES, text in code page CODEPAGE:
@@ -222,33 +231,34 @@ its sender, recipients, dates and body (its plain text, else its HTML read as
 text, else its compressed Rich Text Format (RTF) read as text), what it says
 of itself, its internet headers, and its attachments. An attached item is
 read as one when DEPTH is below *OUTLOOK-NESTING-LIMIT*."
-  (push entry *msg-items*)
-  (let* ((properties (msg-properties cfb entry header))
-         (codepage (or (msg-value properties #x3FFD) (msg-value properties #x3FDE)))
-         (mail (make-mail)))
-    (flet ((text (id) (msg-string properties id codepage))
-           (value (id) (msg-value properties id)))
-      (msg-sender mail properties codepage)
-      (msg-recipients mail cfb entry properties codepage)
-      (setf (mail-subject mail) (text #x0037)
-            (mail-sent mail) (value #x0039)
-            (mail-received mail) (value #x0E06)
-            (mail-message-id mail) (text #x1035)
-            (mail-headers mail) (let ((h (text #x007D))) (and h (string-right-trim '(#\Return #\Newline #\Nul) h))))
-      (mail-detail mail "Created" (time-words (value #x3007)))
-      (mail-detail mail "Entry identifier" (let ((id (value #x0FFF))) (and (vectorp id) (octets-hex id))))
-      (mail-detail mail "Last changed" (time-words (value #x3008)))
-      (mail-detail mail "Last changed by" (text #x3FFA))
-      (mail-detail mail "In reply to" (text #x1042))
-      (mail-detail mail "Conversation" (text #x0070))
-      (mail-detail mail "Importance" (case (value #x0017) (0 "low") (2 "high")))
-      (mail-detail mail "Sensitivity" (case (value #x0036) (1 "personal") (2 "private") (3 "confidential")))
-      (mail-detail mail
-                   "Code page"
-                   (and codepage (format nil "~d~@[ (~a)~]" codepage (mail-codepage-charset codepage))))
-      (msg-body mail properties codepage)
-      (msg-attachments mail cfb entry codepage depth)
-      mail)))
+  (with-msg-items (depth)
+    (push entry *msg-items*)
+    (let* ((properties (msg-properties cfb entry header))
+           (codepage (or (msg-value properties #x3FFD) (msg-value properties #x3FDE)))
+           (mail (make-mail)))
+      (flet ((text (id) (msg-string properties id codepage))
+             (value (id) (msg-value properties id)))
+        (msg-sender mail properties codepage)
+        (msg-recipients mail cfb entry properties codepage)
+        (setf (mail-subject mail) (text #x0037)
+              (mail-sent mail) (value #x0039)
+              (mail-received mail) (value #x0E06)
+              (mail-message-id mail) (text #x1035)
+              (mail-headers mail) (let ((h (text #x007D))) (and h (string-right-trim '(#\Return #\Newline #\Nul) h))))
+        (mail-detail mail "Created" (time-words (value #x3007)))
+        (mail-detail mail "Entry identifier" (let ((id (value #x0FFF))) (and (vectorp id) (octets-hex id))))
+        (mail-detail mail "Last changed" (time-words (value #x3008)))
+        (mail-detail mail "Last changed by" (text #x3FFA))
+        (mail-detail mail "In reply to" (text #x1042))
+        (mail-detail mail "Conversation" (text #x0070))
+        (mail-detail mail "Importance" (case (value #x0017) (0 "low") (2 "high")))
+        (mail-detail mail "Sensitivity" (case (value #x0036) (1 "personal") (2 "private") (3 "confidential")))
+        (mail-detail mail
+                     "Code page"
+                     (and codepage (format nil "~d~@[ (~a)~]" codepage (mail-codepage-charset codepage))))
+        (msg-body mail properties codepage)
+        (msg-attachments mail cfb entry codepage depth)
+        mail))))
 
 (defparameter *msg-field-names*
   '((#x0017 "importance") (#x001A "message-class") (#x0026 "priority") (#x0036 "sensitivity") (#x0037 "subject")
@@ -268,28 +278,31 @@ read as one when DEPTH is below *OUTLOOK-NESTING-LIMIT*."
 each (NUMBER NAME), as the fields of a message are named (MSG-FIELDS).")
 
 (defparameter *msg-property-sets*
+  (mapcar (lambda (set) (list (pst-guid (first set)) (second set)))
   '(("00020328-0000-0000-C000-000000000046" "mapi") ("00020329-0000-0000-C000-000000000046" "public")
     ("00020386-0000-0000-C000-000000000046" "internet-headers") ("00062002-0000-0000-C000-000000000046" "appointment")
     ("00062003-0000-0000-C000-000000000046" "task") ("00062004-0000-0000-C000-000000000046" "address")
     ("00062008-0000-0000-C000-000000000046" "common") ("0006200A-0000-0000-C000-000000000046" "log")
     ("0006200B-0000-0000-C000-000000000046" "sticky-note") ("6ED8DA90-450B-101B-98DA-00AA003F1305" "meeting")
-    ("41F28F13-83F4-4114-A584-EEDB5A6B0BFF" "messaging") ("00062040-0000-0000-C000-000000000046" "sharing"))
-  "The property sets Microsoft's MS-OXPROPS names, each (GUID WORD), WORD what
-the field of a named property of the set named by a number begins with
-\(MSG-FIELD-NAME).")
+    ("41F28F13-83F4-4114-A584-EEDB5A6B0BFF" "messaging") ("00062040-0000-0000-C000-000000000046" "sharing")))
+  "The property sets Microsoft's MS-OXPROPS names, each (OCTETS WORD), OCTETS
+the 16 of its globally unique identifier (GUID) as a mailbox keeps them
+\(PST-GUID), WORD what the field of a named property of the set named by a
+number begins with (MSG-FIELD-NAME).")
 
 (defun msg-field-name (id names)
   "The name of the field of the property numbered ID of an Outlook item whose
 named properties NAMES says what they stand for (MSG-NAME-TABLE): that
-MS-OXPROPS gives it (*MSG-FIELD-NAMES*); for a named one, its name, or its
-property set's word and its number (address-8083), the set written out when
-it has no word (*MSG-PROPERTY-SETS*); else 0x and its number."
+MS-OXPROPS gives it (*MSG-FIELD-NAMES*); for a named one, named and its name
+on one line, a colon in it a space (named Keywords), so that it can pose as no
+other field, or its property set's word and its number (address-8083), the set
+written out when it has no word (*MSG-PROPERTY-SETS*); else 0x and its
+number."
   (let ((named (and (>= id #x8000) (gethash id names))))
     (cond ((assoc id *msg-field-names*) (second (assoc id *msg-field-names*)))
-          ((and named (stringp (cdr named))) (cdr named))
+          ((and named (stringp (cdr named))) (format nil "named ~a" (substitute #\Space #\: (one-line (cdr named)))))
           (named (format nil "~a-~(~4,'0x~)"
-                         (or (second (find (car named) *msg-property-sets* :key (lambda (set) (pst-guid (first set)))
-                                                                            :test #'equalp))
+                         (or (second (find (car named) *msg-property-sets* :key #'first :test #'equalp))
                              (octets-hex (car named)))
                          (cdr named)))
           (t (format nil "0x~(~4,'0x~)" id)))))
@@ -331,7 +344,7 @@ order of their numbers; an error when OCTETS are no Outlook item."
 (defun msg-read (octets)
   "The MAIL the Outlook item in OCTETS (a .msg) is; an error saying why when
 it is not one, or is made to be read without end."
-  (let ((cfb (cfb-read octets)) (*msg-items* '()))
+  (let ((cfb (cfb-read octets)))
     (msg-mail cfb (aref (cfb-entries cfb) 0))))
 
 ;;; An Outlook item as a message of a mailbox written
@@ -399,25 +412,27 @@ code page it names, else in CHARSET, and what its named properties stand
 for, from NAMES, the item's map of them (MSG-NAME-TABLE); an attached item as
 a message to a depth. A recipient with neither a name nor an address is left
 out."
-  (push entry *msg-items*)
-  (let* ((properties (msg-properties cfb entry header))
-         (charset (or (mail-codepage-charset (or (msg-value properties #x3FFD) (msg-value properties #x3FDE)))
-                      charset)))
-    (flet ((each (prefix)
-             (loop for storage in (msg-children-named cfb entry prefix)
-                   collect (msg-pst-properties cfb storage 8 charset depth names))))
-      (let ((own (msg-pst-properties cfb entry header charset depth names))
-            (recipients (remove-if-not (lambda (recipient)
-                                         (some (lambda (tag) (plusp (length (pst-value recipient tag))))
-                                               '(#x3001001F #x3003001F #x39FE001F)))
-                                       (each "__recip_version1.0_#")))
-            (attachments (each "__attach_version1.0_#")))
-        (make-pst-message
-         :properties own :recipients recipients :attachments attachments
-         :names (loop for id being the hash-keys of names using (hash-value name)
-                      when (some (lambda (properties) (find id properties :key (lambda (p) (ldb (byte 16 16) (car p)))))
-                                 (cons own (append recipients attachments)))
-                        collect (cons id name)))))))
+  (with-msg-items (depth)
+    (push entry *msg-items*)
+    (let* ((properties (msg-properties cfb entry header))
+           (charset (or (mail-codepage-charset (or (msg-value properties #x3FFD) (msg-value properties #x3FDE)))
+                        charset)))
+      (flet ((each (prefix)
+               (loop for storage in (msg-children-named cfb entry prefix)
+                     collect (msg-pst-properties cfb storage 8 charset depth names))))
+        (let ((own (msg-pst-properties cfb entry header charset depth names))
+              (recipients (remove-if-not (lambda (recipient)
+                                           (some (lambda (tag) (plusp (length (pst-value recipient tag))))
+                                                 '(#x3001001F #x3003001F #x39FE001F)))
+                                         (each "__recip_version1.0_#")))
+              (attachments (each "__attach_version1.0_#")))
+          (make-pst-message
+           :properties own :recipients recipients :attachments attachments
+           :names (loop for id being the hash-keys of names using (hash-value name)
+                        when (some (lambda (properties)
+                                     (find id properties :key (lambda (p) (ldb (byte 16 16) (car p)))))
+                                   (cons own (append recipients attachments)))
+                          collect (cons id name))))))))
 
 ;;; A message of a mailbox written as an Outlook item
 

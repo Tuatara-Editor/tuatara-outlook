@@ -5,11 +5,13 @@
 ;;;; beside the text a search looks through: every header, each on a line of
 ;;;; its own as often as the message has it (Received many times), the names
 ;;;; of its attachments, and what the Outlook item written of it says of
-;;;; itself, each property by the name Microsoft gives it (outlook-importance,
-;;;; outlook-conversation-topic), a named property by what it stands for. The names found in the mailbox are kept with
-;;;; the list, and Tuatara's filters of a list's parts (C-x / f, C-x / h) offer
-;;;; them: a filter on one tries its pattern on that field's values alone, and
-;;;; a message without the field is no match. Nothing in a field is run.
+;;;; itself, each property by the name Microsoft gives it (outlook
+;;;; importance, outlook conversation-topic), a named property by what it
+;;;; stands for (outlook named Keywords). The names found in the mailbox are
+;;;; kept with the list, and Tuatara's filters of a list's parts (C-x / f,
+;;;; C-x / h) offer them: a filter on one tries its pattern on that field's
+;;;; values alone, and a message without the field is no match. Nothing in a
+;;;; field is run.
 
 (in-package #:outlook)
 
@@ -60,9 +62,13 @@ property's name (MSG-FIELDS), when MSG is given and can be read."
 
 (defun mailbox-fields-text (fields)
   "The text of the file of a message's FIELDS (MAILBOX-MESSAGE-FIELDS): each
-on a line, its name, a colon and a space, then its value."
+on a line, its name, a colon and a space, then its value. A field whose name
+holds a control character or a colon and a space is left out, as it would
+write a line of another field."
   (with-output-to-string (out)
-    (loop for (name . value) in fields do (format out "~a: ~a~%" name value))))
+    (loop for (name . value) in fields
+          unless (or (find-if (lambda (c) (control-code-p (char-code c))) name) (search ": " name))
+            do (format out "~a: ~a~%" name value))))
 
 (defun mailbox-field-values (text field)
   "The values FIELD (a name in lower case) has in TEXT, the file of a

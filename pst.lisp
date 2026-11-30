@@ -178,7 +178,7 @@ encoded as the mailbox is; INTERNAL for a block of the node database's own
                      (if internal
                          copy
                          (case (pst-writer-encoding writer)
-                           (:permute (pst-permute copy))
+                           (:permute (pst-substitute copy *pst-permutation*))
                            (:cyclic (pst-cyclic copy (logand bid #xFFFFFFFF)))
                            (t copy)))))
            (block (pst-octets size))
@@ -614,7 +614,9 @@ whose car is the list. Returns the BID of the data tree."
   (let* ((heap (make-pst-heap #xBC))
          (records
            (loop for (tag . value) in (sort (copy-list properties) #'< :key (lambda (p) (ldb (byte 16 16) (car p))))
-                 for type = (pst-property-type tag)
+                 ;; an object that is no message (what a reader kept of one it could not follow) as octets
+                 for type = (let ((type (pst-property-type tag)))
+                              (if (and (eql type #x000D) (not (pst-message-p value))) #x0102 type))
                  for size = (pst-fixed-size type)
                  collect (let ((record (pst-octets 8)))
                            (pst-put record 0 (ldb (byte 16 16) tag) 2)
@@ -639,16 +641,20 @@ first, then the values of 8 and 4 octets, of 2, of 1 (a larger or variable
 one kept as a property context keeps it, by an HNID), then the bits saying
 which are there; the rows in the heap when they fit an item, else in blocks
 of a node within it, a whole number of rows in each; and a B-tree from each
-row's identifier to its place. Returns the BID of the data tree and that of
-the subnode tree, two values."
+row's identifier to its place. Of COLUMNS past the first 253 besides the
+row's identifier and version, which a table's count of one octet cannot
+hold, none is written. Returns the BID of the data tree and that of the
+subnode tree, two values."
   (let* ((heap (make-pst-heap #x7C))
          (nids (pst-local-nids))
          (subnodes (list '()))
          (width (lambda (tag)
                   (let ((size (pst-fixed-size (pst-property-type tag))))
                     (if (and size (<= size 8)) size 4))))
-         (others (remove-duplicates (remove-if (lambda (tag) (member tag '(#x67F20003 #x67F30003))) columns)
-                                    :from-end t))
+         (others (let ((others (remove-duplicates (remove-if (lambda (tag) (member tag '(#x67F20003 #x67F30003)))
+                                                             columns)
+                                                  :from-end t)))
+                   (subseq others 0 (min 253 (length others)))))
          (info (pst-octets (+ 22 (* 8 (+ 2 (length others))))))
          (info-hid (pst-heap-add heap info))
          (layout '()) (at 8) (bit 2) (ends '()))
@@ -803,12 +809,14 @@ tree, its size, and its properties as written."
                               (pst-message-recipients message))))
       (multiple-value-bind (data sub)
           (pst-table-context writer
-                             (union *pst-recipient-columns*
-                                    (let ((seen (make-hash-table)))
-                                      (loop for properties in recipients
-                                            nconc (loop for (tag) in properties
-                                                        unless (gethash tag seen)
-                                                          collect (setf (gethash tag seen) tag)))))
+                             ;; the columns every recipient table has first, so that a cut leaves them
+                             (let ((seen (make-hash-table)))
+                               (dolist (tag *pst-recipient-columns*) (setf (gethash tag seen) t))
+                               (append *pst-recipient-columns*
+                                       (loop for properties in recipients
+                                             nconc (loop for (tag) in properties
+                                                         unless (gethash tag seen)
+                                                           collect (progn (setf (gethash tag seen) t) tag)))))
                              (loop for properties in recipients for row from 1 collect (cons row properties)))
         (push (list #x692 data sub) (car subnodes))))
     (when attachments
@@ -908,9 +916,8 @@ number."
 store called NAME with its record key RECORD-KEY and where its top folder,
 deleted items and search folders are (2.4.3.1); the map of the named
 properties of the messages written (PST-WRITER-NAMES, 2.4.7, 2.7.3.2); the
-tables every new folder, recipient table
-and attachment table copies its columns from (2.7.3.3); and the empty
-queues of searching (2.7.3.5)."
+tables every new folder, recipient table and attachment table copies its
+columns from (2.7.3.3); and the empty queues of searching (2.7.3.5)."
   (flet ((pc (nid properties)
            (pst-node writer nid (pst-property-context writer properties (pst-local-nids) (list '())) 0))
          (template (nid columns)
@@ -936,7 +943,7 @@ queues of searching (2.7.3.5)."
     (pst-node writer #x1E1 0 0)
     (pst-node writer #x201 0 0)))
 
-(defun write-pst (fd path name folders &key (encoding :permute) (format :unicode) (each #'identity))
+(defun write-pst (fd path name folders &key (encoding :permute) (format :unicode) (each #'identity) failed)
   "Write a new mailbox ([MS-PST]) into the empty file open as file descriptor
 \(FD) at PATH, NAME the name its top folder is shown by, holding FOLDERS, each
 \(NAMES . SOURCES): NAMES the path of the folder under the top of the
@@ -948,7 +955,11 @@ the folders every mailbox has: the top of the personal folders, deleted
 items, the root of searches and a search folder of spam (2.7.2). Data
 blocks are permuted, with ENCODING :cyclic encoded by NDB_CRYPT_CYCLIC, with
 :none written as they are; with FORMAT :ansi the mailbox is of the ANSI
-format of Outlook 97 to 2002, which the tests of the reader take. Returns
+format of Outlook 97 to 2002, which the tests of the reader take. A message
+that cannot be written is an error, or with FAILED, a function of its source
+and the error, is given to FAILED and left out (a file that cannot be written
+is an error still), the blocks written for it
+named by nothing, and the rest are written. Returns
 the file's size and how many named properties were left out, a mailbox
 numbering 32,768 names at most (PST-RENAMED)."
   (let* ((writer (make-pst-writer fd path :encoding encoding :format format))
@@ -966,13 +977,21 @@ numbering 32,768 names at most (PST-RENAMED)."
                (let ((message (let ((made (funcall each source)))
                                 (and made (pst-renamed made (pst-writer-names writer))))))
                  (when message
-                   (let ((nid (pst-new-nid writer 4)))
-                     (multiple-value-bind (data sub size properties) (pst-message-node writer message)
-                       (declare (ignore size))
-                       (pst-node writer nid data sub (pst-folder-nid (pst-folder-index folder) 2))
-                       (push (cons nid (pst-copied properties *pst-contents-columns*)) (pst-folder-rows folder))
-                       (unless (logtest 1 (octets-integer (pst-value properties #x0E070003) 0 4))
-                         (incf (pst-folder-unread folder)))))))))
+                   (multiple-value-bind (data sub properties)
+                       (block message
+                         (handler-bind ((error (lambda (condition)
+                                                 (when (and failed (not (typep condition 'file-system-error)))
+                                                   (funcall failed source condition)
+                                                   (return-from message nil)))))
+                           (multiple-value-bind (data sub size properties) (pst-message-node writer message)
+                             (declare (ignore size))
+                             (values data sub properties))))
+                     (when data
+                       (let ((nid (pst-new-nid writer 4)))
+                         (pst-node writer nid data sub (pst-folder-nid (pst-folder-index folder) 2))
+                         (push (cons nid (pst-copied properties *pst-contents-columns*)) (pst-folder-rows folder))
+                         (unless (logtest 1 (octets-integer (pst-value properties #x0E070003) 0 4))
+                           (incf (pst-folder-unread folder))))))))))
     ;; the root folder is in itself (2.7.3.4.1)
     (pst-write-folder writer root #x122)
     (pst-write-store writer name record-key)

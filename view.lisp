@@ -49,14 +49,14 @@ saved mail (a .eml that is not binary); NIL for any other."
            (let ((head (file-head native)))
              (and head (not (binary-head-p head)) :eml))))))
 
-(defun outlook-read-file (native)
+(defun outlook-read-file (native &key own)
   "The MAIL the file at NATIVE holds, an Outlook item or a saved mail (by its
-first octets); an error saying why when it cannot be read as one or holds
+first octets), OWN when the mailbox reader wrote it (MIME-MAIL); an error saying why when it cannot be read as one or holds
 more than *OUTLOOK-LARGEST-FILE*. Reads it whole, and works out what each
 attachment is (MAIL-ATTACHMENT-WORDS): call it from a thread working in the
 background."
   (let* ((octets (file-octets native :limit *outlook-largest-file*))
-         (mail (if (octets-at-p octets *compound-file-signature*) (msg-read octets) (eml-read octets))))
+         (mail (if (octets-at-p octets *compound-file-signature*) (msg-read octets) (eml-read octets :own own))))
     (mapc #'mail-attachment-words (mail-attachments mail))
     mail))
 
@@ -208,18 +208,22 @@ of its own called NAME (made unique)."
 
 ;;; Read in the background
 
-(define-record (mail-read-job (:include job) (:constructor make-mail-read-job (buffer path &optional earlier item))
+(define-record (mail-read-job (:include job) (:constructor make-mail-read-job (buffer path &optional earlier item own))
                          (:copier nil))
   "The message in the file at PATH being read for BUFFER, a job; MAIL, what was
 read. EARLIER is the earlier messages of its conversation whose attachments
-it shows, each (PATH . WORDS). ITEM is the path of the same message as an
-Outlook item, whose words of itself it shows too, or NIL."
+it shows, a function of no arguments giving them, each (PATH . WORDS), called
+on the job's thread, or NIL. ITEM is the path of the same message as an
+Outlook item, whose words of itself it shows too, or NIL. OWN is true when
+the mailbox reader wrote the file (OUTLOOK-READ-FILE)."
   (path nil :documentation "The file of the message MAIL-READ-JOB reads.")
   (mail nil :documentation "What was read, a MAIL.")
   (earlier nil
-           :documentation "The earlier messages of the conversation whose attachments it shows, each (PATH . WORDS).")
+           :documentation "A function giving the earlier messages of the conversation whose attachments it shows,
+each (PATH . WORDS), on the job's thread; or NIL.")
   (item nil
-        :documentation "The path of the same message as an Outlook item, whose words of itself it shows too, or NIL."))
+        :documentation "The path of the same message as an Outlook item, whose words of itself it shows too, or NIL.")
+  (own nil :documentation "True when the mailbox reader wrote the file MAIL-READ-JOB reads."))
 
 (define-job-words mail-read-job
   :doing "Reading the message"
@@ -273,25 +277,30 @@ when the item cannot be read."
             unless (assoc label (mail-details mail) :test #'string=) do (mail-detail mail label text)))
     mail))
 
-(defun mail-view-buffer (native &key safe name preview earlier item)
+(defun mail-view-buffer (native &key safe name preview earlier item own)
   "The buffer showing the message in the file at NATIVE (an Outlook item or a
 saved mail), read in the background when there is none yet; called NAME, or
 by the file's name; SAFE when the file is to be shown as text safely
 \(\\[outlook-view-file-text]). With PREVIEW, one of its own for the preview beside
-a mailbox's list (*MAIL-PREVIEWS*), its name saying so. EARLIER, the earlier
-messages of its conversation, each (PATH . WORDS), are read with it for
+a mailbox's list (*MAIL-PREVIEWS*), its name saying so. EARLIER, a function
+of no arguments giving the earlier messages of its conversation, each (PATH .
+WORDS), is called in the background, and those messages are read with it for
 their attachments (MAIL-READ-EARLIER). ITEM, the path of the same message as
-an Outlook item, adds what that says of itself (MAIL-WITH-ITEM-DETAILS)."
+an Outlook item, adds what that says of itself (MAIL-WITH-ITEM-DETAILS). OWN
+when the mailbox reader wrote the file, whose reading notes it then shows as
+such (OUTLOOK-READ-FILE)."
   (let ((name (format nil "~a~:[~; (preview)~]" (or (one-line name) (native-file-name native)) preview)))
     (reading-buffer (if preview '*mail-previews* '*mail-views*) (lambda (b) (car (buffer-local b 'mail-source))) native
                     name (format nil "Reading ~a...~%" name) 'outlook-view-mode
                     (lambda (buffer)
                       (setf (buffer-local buffer 'mail-source) (cons native safe))
-                      (start-job-thread (make-mail-read-job buffer native earlier item)
+                      (start-job-thread (make-mail-read-job buffer native earlier item own)
                                         (lambda (job)
-                                          (let ((mail (outlook-read-file (mail-read-job-path job))))
+                                          (let ((mail (outlook-read-file (mail-read-job-path job)
+                                                                         :own (mail-read-job-own job))))
                                             (when (mail-p mail)
-                                              (mail-read-earlier mail (mail-read-job-earlier job))
+                                              (mail-read-earlier mail (let ((earlier (mail-read-job-earlier job)))
+                                                                        (and earlier (funcall earlier))))
                                               (when (mail-read-job-item job)
                                                 (mail-with-item-details mail (mail-read-job-item job))))
                                             (setf (mail-read-job-mail job) mail)))
@@ -433,10 +442,14 @@ is not cut off; as long for their width as A4.")
 
 (defparameter *mail-fetching-pattern*
   (concatenate 'string
-               "(?i)(?:\\b(?:src|background|poster)\\s*=\\s*[\"']?|url\\(\\s*[\"']?|@import\\s+[\"']"
-               "|<link\\b[^>]*\\bhref\\s*=\\s*[\"']?)\\s*(?:https?:)?//")
-  "What in a message's HTML would fetch a picture, a style or the like from
-the internet when it is shown: never fetched here, only counted.")
+               "(?i)(?:\\b(?:src|srcset|background|poster|data|ping)\\s*=\\s*[\"']?(?:[^\"'>]*,\\s*)?"
+               "|url\\(\\s*[\"']?|@import\\s+[\"']"
+               "|<(?:link|image|use)\\b[^>]*\\b(?:xlink:)?href\\s*=\\s*[\"']?)\\s*(?:https?:)?//")
+  "What in a message's HTML, its entities read as the characters they stand
+for, would fetch a picture, a style or the like from the internet when it is
+shown: an address in src, srcset, background, poster, data or ping, in url( ),
+after @import, or in the href of link, and of image and use in SVG. Never
+fetched here, only counted.")
 
 (defun mail-content-id (text)
   "TEXT, a Content-ID or what follows cid: in HTML, as the two are compared,
@@ -468,7 +481,7 @@ how many pictures, styles and the like it would fetch from the internet
                             (write-new-file (path-join directory name) (mail-attachment-contents attachment))
                             (setf (gethash attachment written) name))))))
              :simple-calls t)
-            (/ (length (cl-ppcre:all-matches *mail-fetching-pattern* html)) 2))))
+            (/ (length (cl-ppcre:all-matches *mail-fetching-pattern* (xml-text-value html #'html-entity-text))) 2))))
 
 (defun mail-page-head (mail)
   "MAIL's headers (MAIL-HEADER-LINES) and its attachments' names as HTML, a

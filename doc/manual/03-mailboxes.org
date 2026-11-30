@@ -31,7 +31,8 @@ as an Outlook item holding every property the mailbox gives it, so that they can
 be copied out as either. A contact is written as a vCard (=.vcf=). An
 appointment, a task or a journal entry is written as iCalendar (=.ics=); its
 organiser and attendees are written with their mail addresses, and one without
-an address is left out. A distribution list, a note and any other item is written as a message.
+an address is left out. A distribution list, a note and any other item is
+written as a message.
 
 A damaged mailbox is read as far as it can be. Every offset and size is
 checked, and every tree of the file is followed with each part seen once, so
@@ -42,12 +43,8 @@ more than =*outlook-largest-file*= of its file, a part it names again and again
 counted each time. Its text and the attachments read by then are kept, and what
 is past them is said in the message.
 
-readpst, which read mailboxes before, left out without a word a message of more
-than about 440 properties, and distribution lists. Both are listed now.
-
 On a mailbox of 20,000 messages (340 MB), the package reads and writes its
-messages in 5.3 seconds where readpst took 4.8, and lists what it wrote in 8.8
-seconds where listing readpst's took 9.6.
+messages in 5.3 seconds and lists what it wrote in 8.8 seconds.
 
 ** Nothing is left out without a word
 
@@ -92,22 +89,22 @@ without reading it again.
 It is cleared as Tuatara clears every entry of its cache: =*cache-keep*= after
 it was last used, one day as standard, never while the list is open, never when
 pinned. ~M-x cache-manager~ shows it under "Mailboxes read", where ~RET~ lists
-it again, ~P~ pins it and ~d~, ~x~ delete it. What readpst wrote in earlier
-versions is not used: such a mailbox is read anew.
+it again, ~P~ pins it and ~d~, ~x~ delete it.
 
 A mailbox on a server is read from the copy Tuatara fetched, checked before and
 after to be as it was fetched. No second copy is made, and none of a mailbox on
 this computer either, which is checked before and after to be as it was summed.
-This needs Tuatara 0.90.38 or later.
 
 ** The list and its keys
 
 | Key                | What it does                                            |
 |--------------------+---------------------------------------------------------|
-| ~RET~, ~l~         | Opens the item on the line: a message as one, read      |
+| ~RET~, ~l~, ~C-f~  | Opens the item on the line: a message as one, read      |
 |                    | only, the matches of the list's filters lit in it; a    |
 |                    | contact or an appointment as its text, safely. On a     |
 |                    | folder's line, folds or unfolds the folder.             |
+| ~h~, ~C-b~         | On a folder's line, fold the folder. On any other line  |
+|                    | they do nothing.                                        |
 | ~o~                | Opens the item on the line in another window, the list  |
 |                    | staying where it is.                                    |
 | ~n~, ~p~           | Go to the next item and the one before, over the        |

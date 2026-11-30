@@ -48,10 +48,6 @@ and SIZE the octets the journal takes."
   (messages nil :documentation "How many messages carry any label.")
   (size nil :documentation "The octets the journal takes."))
 
-(defparameter *mailbox-with-deleted-ending* ".with-deleted"
-  "What a labels journal's name ends in when it is the one kept while deleted
-items are read (MAILBOX-LABELS-NAME).")
-
 (defun mailbox-sum-p (text)
   "True when TEXT is a SHA-256 sum as the journals are named by: exactly 64
 lowercase hexadecimal digits."
@@ -69,7 +65,7 @@ files, files being written again and the names file earlier versions kept are
 not."
   (let ((sum (mailbox-journal-sum name)))
     (and (mailbox-sum-p sum)
-         (or (string= name sum) (string= name (concatenate 'string sum *mailbox-with-deleted-ending*))))))
+         (or (string= name sum) (string= name (mailbox-labels-name sum t))))))
 
 (defun mailbox-read-label-set (name size)
   "The labels the journal NAME of SIZE octets leaves, as a MAILBOX-LABEL-SET."
@@ -526,9 +522,9 @@ has them."
             do (dolist (label labels) (write-string (mailbox-label-line "+" label identity) out))))))
 
 (defun mailbox-clean-file-name (text)
-  "TEXT, a mailbox's file name from outside, as the journals keep it: each
-control character made a space, and no more than 255 characters."
-  (let ((clean (substitute-if #\Space (lambda (c) (or (< (char-code c) 32) (= (char-code c) 127))) text)))
+  "TEXT, a mailbox's file name from outside, as the journals keep it: on one
+line (ONE-LINE), and no more than 255 characters."
+  (let ((clean (one-line text)))
     (subseq clean 0 (min 255 (length clean)))))
 
 (defun mailbox-export-labels (set path)
@@ -605,7 +601,7 @@ it is called in the background."
           ((and here (string/= sum here))
            (format nil "~a holds the labels of the mailbox with sum ~a, not of the one on the line: nothing read"
                    (native-file-name path) (subseq sum 0 8)))
-          (t (let ((count (mailbox-change-labels (format nil "~a~:[~;~a~]" sum deleted *mailbox-with-deleted-ending*)
+          (t (let ((count (mailbox-change-labels (mailbox-labels-name sum deleted)
                                                  (lambda (table) (mailbox-import-lines table lines))
                                                  :name name)))
                (if count

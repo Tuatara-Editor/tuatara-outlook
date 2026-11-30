@@ -318,6 +318,13 @@ that a test reaches a line of a list however many lines stand above it."
     (false (search "alert" body))
     (has (mail-test-text mail) "Text (HTML read as text)")
     (has (funcall (outlook::mail-html mail)) "<script>alert(1)</script>"))
+  ;; \uN: a surrogate pair is one character, a half alone U+FFFD, a number past -65536 taken as RTF wraps it
+  (flet ((codes (rtf) (map 'list #'char-code (outlook::rtf-text (tuatara.text:string-octets rtf)))))
+    (is equal '(97 #x1F600 98) (codes "{\\rtf1\\ansi a\\u-10179?\\u-8704?b}"))
+    (is equal '(97 #xFFFD 98) (codes "{\\rtf1\\ansi a\\u-10179?b}"))
+    (is equal '(97 #xFFFD 98) (codes "{\\rtf1\\ansi a\\u-8704?b}"))
+    (is equal '(97 #xFFFD) (codes "{\\rtf1\\ansi a\\u-10179?}"))
+    (is equal '(97 #x7961 98) (codes "{\\rtf1\\ansi a\\u-99999?b}")))
   ;; RTF that keeps HTML gives it back; RTF of its own has none; plain text alone has none
   (multiple-value-bind (text html)
       (outlook::rtf-text (tuatara.text:string-octets "{\\rtf1\\ansi\\fromhtml1 {\\*\\htmltag64 <p style=\"color:red\">}Kea{\\*\\htmltag72 </p>}\\htmlrtf {\\par}\\htmlrtf0 }"))
@@ -540,14 +547,14 @@ CELL-PIXELS has the frontend show pictures. Returns the frontend and the editor.
     (tuatara.frontend.fake:fake-queue-keys f (format nil "C-x C-f C-a C-k ~a RET" (rimu-typed path)))
     (labels ((check ()
                (if (and (outlook-busy-p) (< (- (get-internal-real-time) start) (* 30 internal-time-units-per-second)))
-                   (progn (sleep 0.02) (tuatara.frontend.fake:fake-queue-action f #'check))
+                   (progn (sleep 0.02) (tuatara.frontend.fake:fake-queue-event f #'check))
                    (when steps
                      (let ((step (pop steps)))
                        (if (functionp step)
-                           (tuatara.frontend.fake:fake-queue-action f step)
+                           (tuatara.frontend.fake:fake-queue-event f step)
                            (tuatara.frontend.fake:fake-queue-keys f step)))
-                     (tuatara.frontend.fake:fake-queue-action f #'check)))))
-      (tuatara.frontend.fake:fake-queue-action f #'check))
+                     (tuatara.frontend.fake:fake-queue-event f #'check)))))
+      (tuatara.frontend.fake:fake-queue-event f #'check))
     (values f (tuatara.command:run-editor f :setup #'tuatara.defaults:install-defaults
                                             :buffer (tuatara.buffer:find-buffer "*scratch*")))))
 
@@ -647,6 +654,16 @@ message shown."
         ;; the picture, the background and the style would be fetched; a link is never followed
         (is = 3 fetching)
         (is equal '("part-1.png") (mapcar #'first (tuatara.io:directory-entries directory)))
+        ;; srcset, object data, an SVG image or use, an address with an entity in it, url(&quot;...&quot;)
+        (is = 6 (nth-value 1 (outlook::mail-page-html
+                              (concatenate 'string
+                                           "<img srcset=\"a.png 1x, https://example.org/b.png 2x\">"
+                                           "<object data=\"//example.org/o\"></object>"
+                                           "<svg><image href=\"https://example.org/i.png\"/>"
+                                           "<use xlink:href=\"https://example.org/u.svg#a\"/></svg>"
+                                           "<img src=\"&#104;ttps://example.org/e.png\">"
+                                           "<p style=\"background:url(&quot;https://example.org/q.gif&quot;)\">x</p>")
+                              '() (concatenate 'string directory "more/"))))
         (is equalp *png-test-octets* (tuatara.io:file-octets (merge-pathnames "part-1.png" dir))))
       ;; a name an attachment gives is never used but for a plain ending
       (let ((odd (outlook::make-mail-attachment :name "x.p/n g" :octets *png-test-octets* :content-id "odd")))
@@ -736,6 +753,93 @@ WeasyPrint installed in it and a program drawing PDFs."
               (dolist (b (list pages (session-buffer editor) back))
                 (when (tuatara.buffer:live-buffer-p b) (tuatara.buffer:kill-buffer b))))))
       (is equalp before (tuatara.io:file-octets html)))))
+
+;;; Mailboxes made and read for the tests
+
+(defun pst-test-message (i)
+  "A message for the tests to write, numbered I: Unicode in its subject, names and text, an HTML
+body, two recipients, an attachment of I times 3,000 octets for an even I, a body of more than 3,580
+octets for each fifth, and a message attached to the first."
+  (outlook::make-pst-message
+   :properties (list (outlook::pst-property #x001A001F "IPM.Note")
+                     (outlook::pst-property #x0037001F (format nil "Kea survey ~d — ūnga ✓ 😀" i))
+                     (outlook::pst-property #x0042001F "Tūī Bird") (outlook::pst-property #x0065001F "tui@example.org")
+                     (outlook::pst-property #x0064001F "SMTP")
+                     (outlook::pst-property #x00390040
+                                            (outlook::pst-filetime (encode-universal-time 0 15 9 30 4 2026 0)))
+                     (outlook::pst-property #x0E070003 (if (evenp i) 1 0))
+                     (outlook::pst-property #x1000001F
+                                            (format nil "Hello ~d~%ūnga~%~a" i
+                                                    (if (zerop (mod i 5)) (make-string 4000 :initial-element #\k) "")))
+                     (outlook::pst-property #x10130102
+                                            (tuatara:string-octets (format nil "<p>Hello <b>~d</b> ūnga</p>" i)))
+                     (outlook::pst-property #x007D001F
+                                            (format nil "From: Tui <tui@example.org>~%~
+                                                         To: Kaka <kaka@example.org>, Second <second@example.org>~%~
+                                                         Subject: Kea survey ~d~%Date: Thu, 30 Apr 2026 09:15:00 +0000~%~
+                                                         Message-ID: <m~d@example.org>~%"
+                                                    i i)))
+   :recipients (loop for (name address kind) in '(("Kākā" "kaka@example.org" 1) ("Second" "second@example.org" 2))
+                     collect (list (outlook::pst-property #x3001001F name) (outlook::pst-property #x3003001F address)
+                                   (outlook::pst-property #x3002001F "SMTP") (outlook::pst-property #x0C150003 kind)))
+   :attachments (append
+                 (when (evenp i)
+                   (list (list (outlook::pst-property #x3707001F (format nil "notes ū ~d.txt" i))
+                               (outlook::pst-property #x370E001F "text/plain")
+                               (outlook::pst-property
+                                #x37010102 (let ((octets (make-array (* 3000 (1+ i)) :element-type '(unsigned-byte 8))))
+                                             (dotimes (k (length octets) octets)
+                                               (setf (aref octets k) (mod (* k 7) 251))))))))
+                 (when (zerop i)
+                   (list (list (outlook::pst-property #x3707001F "inner") (outlook::pst-property #x37050003 5)
+                               (cons #x3701000D (pst-test-message 1))))))))
+
+(defun pst-test-write (directory name count &key (encoding :permute) (format :unicode) (each #'pst-test-message))
+  "Write a mailbox called NAME in DIRECTORY of COUNT messages (EACH of a number, PST-TEST-MESSAGE as
+standard) in Inbox, and the first message again in Inbox/Birds, its blocks ENCODING, in FORMAT;
+return its path."
+  (tuatara:call-with-free-file directory name
+                               (lambda (fd path)
+                                 (outlook::write-pst fd path "Tests"
+                                                     (list (cons '("Inbox") (loop for i below count collect i))
+                                                           (cons '("Inbox" "Birds") (list 0)))
+                                                     :encoding encoding :format format :each each)
+                                 path)))
+
+(defun pst-test-mailbox (directory pst)
+  "The mailbox at PST read for a list as one opened is (its items written into DIRECTORY): its list
+buffer, rendered, and its job."
+  (let* ((list (tuatara.buffer:make-buffer (tuatara.buffer:unique-buffer-name "kea.pst (mailbox)")))
+         (job (outlook::make-mailbox-job list pst (namestring (ensure-directories-exist directory)))))
+    (outlook::mailbox-work job)
+    (tuatara.modes:set-major-mode list 'outlook::outlook-mailbox-mode)
+    (setf (tuatara.buffer:buffer-local list 'outlook::mailbox-path) pst)
+    (outlook::mailbox-render list job)
+    (values list job)))
+
+(defun pst-test-listed (job)
+  "What the list of the mailbox JOB read holds, each (FOLDER SUBJECT . ATTACHMENTS): FOLDER as listed,
+SUBJECT the item's, ATTACHMENTS how many."
+  (loop for (folder . items) in (outlook::mailbox-job-folders job)
+        append (loop for item in items
+                     collect (list* folder (outlook::mailbox-item-subject item)
+                                    (outlook::mailbox-item-attachments item)))))
+
+(defun wait-for-mail-reading ()
+  "Wait, a few seconds at most, till no message is being read."
+  (let ((until (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
+    (loop while (and (some (lambda (job) (and (outlook::mail-read-job-p job) (tuatara.runtime:job-running-p job)))
+                           tuatara.runtime:*jobs*)
+                     (< (get-internal-real-time) until))
+          do (sleep 0.01))))
+
+(defun wait-for-mailbox-export ()
+  "Wait, a few seconds at most, till no messages are being copied out of a mailbox."
+  (let ((until (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
+    (loop while (and (some (lambda (job) (and (outlook::mailbox-export-job-p job) (tuatara.runtime:job-running-p job)))
+                           tuatara.runtime:*jobs*)
+                     (< (get-internal-real-time) until))
+          do (sleep 0.01))))
 
 ;;; Mailboxes
 
@@ -934,14 +1038,26 @@ message written for each instead."
             (is = 1 (length calls))
             (tuatara.buffer:kill-buffer (tuatara:job-buffer job))))))))
 
+(define-test (outlook mailbox-at-a-path-with-pattern-characters)
+  ;; [ ] * ? and a backslash in a mailbox's path are only characters: it is read where it is
+  (with-test-directory (dir)
+    (let* ((directory (concatenate 'string (tuatara.io:native dir) "case [1]/"))
+           (path (progn (tuatara.io:ensure-directories directory)
+                        (pst-test-write directory "box*?\\.pst" 2))))
+      (is string= (concatenate 'string directory "box*?\\.pst") path)
+      (is = 3 (outlook::with-pst-file (file path)
+                (reduce #'+ (outlook::pst-listed-folders file) :key (lambda (folder) (length (cdr folder)))))))))
+
 (define-test (outlook mailbox-read-shut-in)
   ;; the reader runs only shut in: never in the editor, which reads only what it wrote; the mailbox read
   ;; where it is, no copy made of it, its access time untouched; with no sandbox, nothing is read
   (with-test-directory (dir)
     (let ((path (pst-test-write (namestring dir) "kea.pst" 3)))
       (sb-posix:utimes path 946684800 946684800)
-      (sb-int:encapsulate 'outlook::pst-open 'in-the-editor
-                          (lambda (function path) (declare (ignore function path)) (error "read in the editor")))
+      (sb-int:encapsulate 'outlook::call-with-pst-file 'in-the-editor
+                          (lambda (function path then)
+                            (declare (ignore function path then))
+                            (error "read in the editor")))
       (unwind-protect
            (flet ((mailboxes () (directory (merge-pathnames "**/*.pst" (tuatara.io:cache-directory)))))
              (let ((before (mailboxes)))
@@ -950,7 +1066,7 @@ message written for each instead."
                  (is = 946684800 (sb-posix:stat-atime (sb-posix:stat path)))
                  (is equal before (mailboxes) "no copy of it in the cache")
                  (tuatara.buffer:kill-buffer list))))
-        (sb-int:unencapsulate 'outlook::pst-open 'in-the-editor))
+        (sb-int:unencapsulate 'outlook::call-with-pst-file 'in-the-editor))
       (let ((tuatara-user:*sandbox* nil)
             (tuatara-user:*outlook-include-deleted* (not tuatara-user:*outlook-include-deleted*)))
         (handler-case (progn (pst-test-mailbox (merge-pathnames "none/" dir) path)
@@ -1414,7 +1530,21 @@ and the subjects kept."
         (is equal '("b") (gethash "Y" table))))
     ;; read with deleted items or without: two journals, as when readpst's order differed
     (is string= "kea" (let ((tuatara-user:*outlook-include-deleted* nil)) (outlook::mailbox-labels-name "kea")))
-    (is string= "kea.with-deleted" (let ((tuatara-user:*outlook-include-deleted* t)) (outlook::mailbox-labels-name "kea")))))
+    (is string= "kea.with-deleted" (let ((tuatara-user:*outlook-include-deleted* t)) (outlook::mailbox-labels-name "kea")))
+    (is string= "kea.with-deleted" (outlook::mailbox-labels-name "kea" t))
+    (true (outlook::mailbox-journal-name-p (outlook::mailbox-labels-name (make-string 64 :initial-element #\a) t))))
+  ;; a journal short enough to keep as it is is read once
+  (let ((path (tuatara:path-join (outlook::mailbox-label-directory) "read-once-test")))
+    (unwind-protect
+         (progn (outlook::mailbox-append-lines path (list (outlook::mailbox-label-line "+" "a" "X")))
+                (multiple-value-bind (table calls) (counting-calls (outlook::mailbox-journal-lines)
+                                                     (outlook::mailbox-read-labels "read-once-test"))
+                  (is equal '("a") (gethash "X" table))
+                  (is = 1 calls)))
+      (tuatara:remove-file path)))
+  ;; a mailbox's file name from outside is kept on one line, C1 controls and all
+  (is string= "box a b.pst" (outlook::mailbox-clean-file-name (format nil "box~ca~c~cb.pst" #\Tab (code-char #x85)
+                                                                      (code-char #x9B)))))
 
 ;;; Filtered by one field of the messages
 
@@ -1606,6 +1736,22 @@ picture; and a message of neither."
     (true (listp found) "the walk did not end within 5 s")
     (true (<= 900 (length found) 999) "~d found" (and (listp found) (length found)))))
 
+(define-test (outlook thread-index-bounded)
+  ;; a real conversation index is kept; one longer than any conversation makes is none, so that the walk
+  ;; over its prefixes stays short however long a header a message brings
+  (flet ((index (octets)
+           (third (outlook::mailbox-thread-of
+                   (outlook::mime-read
+                    (tuatara:string-octets (format nil "Thread-Index: ~a~%Subject: x~%~%body~%"
+                                                   (tuatara:base64-string
+                                                    (make-array octets :element-type '(unsigned-byte 8)
+                                                                       :initial-element 171)))))
+                   nil))))
+    (is = 44 (length (index 22)))
+    (is = (+ 44 (* 10 outlook::*mailbox-thread-most*)) (length (index (+ 22 (* 5 outlook::*mailbox-thread-most*)))))
+    (false (index 21))
+    (false (index 100000))))
+
 (define-test (outlook mailbox-earlier-attachments)
   (with-test-directory (dir)
     (multiple-value-bind (list job) (mailbox-test-list dir (mailbox-thread-test-messages))
@@ -1719,22 +1865,6 @@ picture; and a message of neither."
       (has after-fold "▸ Outlook Data File/Inbox")
       (false (search "Second" after-fold))
       (tuatara.buffer:kill-buffer list))))
-
-(defun wait-for-mail-reading ()
-  "Wait, a few seconds at most, till no message is being read."
-  (let ((until (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
-    (loop while (and (some (lambda (job) (and (outlook::mail-read-job-p job) (tuatara.runtime:job-running-p job)))
-                           tuatara.runtime:*jobs*)
-                     (< (get-internal-real-time) until))
-          do (sleep 0.01))))
-
-(defun wait-for-mailbox-export ()
-  "Wait, a few seconds at most, till no messages are being copied out of a mailbox."
-  (let ((until (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
-    (loop while (and (some (lambda (job) (and (outlook::mailbox-export-job-p job) (tuatara.runtime:job-running-p job)))
-                           tuatara.runtime:*jobs*)
-                     (< (get-internal-real-time) until))
-          do (sleep 0.01))))
 
 (define-test (outlook mailbox-marked-and-copied-out)
   (with-test-directory (dir)
@@ -2375,8 +2505,13 @@ identifiers, each the properties it holds, (TAG . OCTETS)."
     (is = #x1FD283D6 (outlook::pst-crc header :start 8 :end 524)))
   ;; the permutation of 5.1 is undone by its inverse, and begins as the table does
   (let ((octets (coerce (loop for i below 512 collect (mod (* i 37) 256)) '(simple-array (unsigned-byte 8) (*)))))
-    (is = 65 (aref (outlook::pst-permute (make-array 1 :element-type '(unsigned-byte 8) :initial-element 0)) 0))
-    (is equalp octets (map 'vector (lambda (o) (aref *pst-test-unpermutation* o)) (outlook::pst-permute octets))))
+    (is = 65 (aref (outlook::pst-substitute (make-array 1 :element-type '(unsigned-byte 8) :initial-element 0)
+                                            outlook::*pst-permutation*)
+                   0))
+    (is equalp octets (map 'vector (lambda (o) (aref *pst-test-unpermutation* o))
+                           (outlook::pst-substitute (copy-seq octets) outlook::*pst-permutation*)))
+    (is equalp octets (outlook::pst-substitute (outlook::pst-substitute (copy-seq octets) outlook::*pst-permutation*)
+                                               outlook::*pst-unpermutation*)))
   ;; 5.5's signature: the halves of the offset and identifier exclusive-ored
   (is = #xDEF0 (outlook::pst-signature #x12345678 #x9ABC))
   ;; 3.8's heap, read by the tests' reader as 3.10 says the message store holds
@@ -2430,56 +2565,6 @@ identifiers, each the properties it holds, (TAG . OCTETS)."
           (declare (ignore parent))
           (is equalp (sort (copy-list properties) #'< :key #'car)
               (sort (pst-test-pc pst data sub) #'< :key #'car)))))))
-
-(defun pst-test-message (i)
-  "A message for the tests to write, numbered I: Unicode in its subject, names and text, an HTML
-body, two recipients, an attachment of I times 3,000 octets for an even I, a body of more than 3,580
-octets for each fifth, and a message attached to the first."
-  (outlook::make-pst-message
-   :properties (list (outlook::pst-property #x001A001F "IPM.Note")
-                     (outlook::pst-property #x0037001F (format nil "Kea survey ~d — ūnga ✓ 😀" i))
-                     (outlook::pst-property #x0042001F "Tūī Bird") (outlook::pst-property #x0065001F "tui@example.org")
-                     (outlook::pst-property #x0064001F "SMTP")
-                     (outlook::pst-property #x00390040
-                                            (outlook::pst-filetime (encode-universal-time 0 15 9 30 4 2026 0)))
-                     (outlook::pst-property #x0E070003 (if (evenp i) 1 0))
-                     (outlook::pst-property #x1000001F
-                                            (format nil "Hello ~d~%ūnga~%~a" i
-                                                    (if (zerop (mod i 5)) (make-string 4000 :initial-element #\k) "")))
-                     (outlook::pst-property #x10130102
-                                            (tuatara:string-octets (format nil "<p>Hello <b>~d</b> ūnga</p>" i)))
-                     (outlook::pst-property #x007D001F
-                                            (format nil "From: Tui <tui@example.org>~%~
-                                                         To: Kaka <kaka@example.org>, Second <second@example.org>~%~
-                                                         Subject: Kea survey ~d~%Date: Thu, 30 Apr 2026 09:15:00 +0000~%~
-                                                         Message-ID: <m~d@example.org>~%"
-                                                    i i)))
-   :recipients (loop for (name address kind) in '(("Kākā" "kaka@example.org" 1) ("Second" "second@example.org" 2))
-                     collect (list (outlook::pst-property #x3001001F name) (outlook::pst-property #x3003001F address)
-                                   (outlook::pst-property #x3002001F "SMTP") (outlook::pst-property #x0C150003 kind)))
-   :attachments (append
-                 (when (evenp i)
-                   (list (list (outlook::pst-property #x3707001F (format nil "notes ū ~d.txt" i))
-                               (outlook::pst-property #x370E001F "text/plain")
-                               (outlook::pst-property
-                                #x37010102 (let ((octets (make-array (* 3000 (1+ i)) :element-type '(unsigned-byte 8))))
-                                             (dotimes (k (length octets) octets)
-                                               (setf (aref octets k) (mod (* k 7) 251))))))))
-                 (when (zerop i)
-                   (list (list (outlook::pst-property #x3707001F "inner") (outlook::pst-property #x37050003 5)
-                               (cons #x3701000D (pst-test-message 1))))))))
-
-(defun pst-test-write (directory name count &key (encoding :permute) (format :unicode) (each #'pst-test-message))
-  "Write a mailbox called NAME in DIRECTORY of COUNT messages (EACH of a number, PST-TEST-MESSAGE as
-standard) in Inbox, and the first message again in Inbox/Birds, its blocks ENCODING, in FORMAT;
-return its path."
-  (tuatara:call-with-free-file directory name
-                               (lambda (fd path)
-                                 (outlook::write-pst fd path "Tests"
-                                                     (list (cons '("Inbox") (loop for i below count collect i))
-                                                           (cons '("Inbox" "Birds") (list 0)))
-                                                     :encoding encoding :format format :each each)
-                                 path)))
 
 (defun pst-test-check-written (pst count)
   "Check PST, read by the tests, as PST-TEST-WRITE writes a mailbox of COUNT messages: no problems
@@ -2580,17 +2665,6 @@ hole in the file, which takes no room on the drive."
         (is = #x85 (aref (pst-test-range pst fpmap 512) 496))
         (true (loop for (ib) being the hash-values of (pst-test-blocks pst) thereis (< fpmap ib (expt 2 32))))))))
 
-(defun pst-test-mailbox (directory pst)
-  "The mailbox at PST read for a list as one opened is (its items written into DIRECTORY): its list
-buffer, rendered, and its job."
-  (let* ((list (tuatara.buffer:make-buffer (tuatara.buffer:unique-buffer-name "kea.pst (mailbox)")))
-         (job (outlook::make-mailbox-job list pst (namestring (ensure-directories-exist directory)))))
-    (outlook::mailbox-work job)
-    (tuatara.modes:set-major-mode list 'outlook::outlook-mailbox-mode)
-    (setf (tuatara.buffer:buffer-local list 'outlook::mailbox-path) pst)
-    (outlook::mailbox-render list job)
-    (values list job)))
-
 (defun pst-test-mail (part)
   "What the tests compare of saved mail PART (MIME-READ): its headers but the content type written
 with a boundary of its own, its plain text, its HTML, and its attachments, each its name,
@@ -2617,6 +2691,41 @@ type and contents, an attached message compared alike."
                        collect (cons (format nil "~{~a~^/~}" (rest (uiop:split-string folder :separator "/")))
                                      (pst-test-mail (outlook::mime-read
                                                      (tuatara:file-octets (outlook::mailbox-item-path item))))))))
+
+(defun pst-test-program (name)
+  "The full path of the program NAME on the PATH, or NIL: libpff's pffinfo and pffexport, which
+the tests use when they are installed."
+  (loop for directory in (uiop:split-string (or (uiop:getenv "PATH") "") :separator ":")
+        for path = (and (plusp (length directory)) (probe-file (format nil "~a/~a" directory name)))
+        when path return (namestring path)))
+
+(defun pst-test-pffinfo (path)
+  "What libpff's pffinfo says of the mailbox at PATH, and whether it read it, two values; NIL when
+pffinfo is not installed."
+  (let ((pffinfo (pst-test-program "pffinfo")))
+    (when pffinfo
+      (multiple-value-bind (output error code)
+          (uiop:run-program (list pffinfo path) :output :string :error-output :string :ignore-error-status t)
+        (values (concatenate 'string output error) (zerop code))))))
+
+(defun pst-test-pffexport (path directory)
+  "The messages' texts and attachments libpff's pffexport writes of the mailbox at PATH into
+DIRECTORY: a table from each file's path below DIRECTORY (Message.txt, its carriage returns left
+out, an attached message's too, and Attachments/NAME, an attachment's contents) to its octets; NIL when pffexport is not installed."
+  (let ((pffexport (pst-test-program "pffexport")) (files (make-hash-table :test 'equal)))
+    (when pffexport
+      (uiop:run-program (list pffexport "-q" "-t" (namestring directory) path) :ignore-error-status t)
+      (let ((root (namestring (truename (format nil "~a.export/" (string-right-trim "/" (namestring directory)))))))
+        (dolist (file (let ((all '()))
+                        (uiop:collect-sub*directories root t t
+                                                      (lambda (d) (setf all (append (uiop:directory-files d) all))))
+                        all)
+                      files)
+          (let ((name (subseq (namestring file) (length root))))
+            (cond ((uiop:string-suffix-p name "/Message.txt")
+                   (setf (gethash name files) (remove 13 (tuatara:file-octets (namestring file)))))
+                  ((cl-ppcre:scan "/Attachments/[^/]+$" name)
+                   (setf (gethash name files) (tuatara:file-octets (namestring file)))))))))))
 
 (define-test (outlook pst-copied-out-and-read-back)
   ;; a mailbox read, its messages written into a new one by C p, and that read again: every message's
@@ -2665,41 +2774,6 @@ type and contents, an attached message compared alike."
               (fail (outlook::mailbox-export-pst-work export))
               (is equal '() (tuatara.io:directory-entries evidence)))))
         (tuatara.buffer:kill-buffer list)))))
-
-(defun pst-test-program (name)
-  "The full path of the program NAME on the PATH, or NIL: libpff's pffinfo and pffexport, which
-the tests use when they are installed."
-  (loop for directory in (uiop:split-string (or (uiop:getenv "PATH") "") :separator ":")
-        for path = (and (plusp (length directory)) (probe-file (format nil "~a/~a" directory name)))
-        when path return (namestring path)))
-
-(defun pst-test-pffinfo (path)
-  "What libpff's pffinfo says of the mailbox at PATH, and whether it read it, two values; NIL when
-pffinfo is not installed."
-  (let ((pffinfo (pst-test-program "pffinfo")))
-    (when pffinfo
-      (multiple-value-bind (output error code)
-          (uiop:run-program (list pffinfo path) :output :string :error-output :string :ignore-error-status t)
-        (values (concatenate 'string output error) (zerop code))))))
-
-(defun pst-test-pffexport (path directory)
-  "The messages' texts and attachments libpff's pffexport writes of the mailbox at PATH into
-DIRECTORY: a table from each file's path below DIRECTORY (Message.txt, its carriage returns left
-out, an attached message's too, and Attachments/NAME, an attachment's contents) to its octets; NIL when pffexport is not installed."
-  (let ((pffexport (pst-test-program "pffexport")) (files (make-hash-table :test 'equal)))
-    (when pffexport
-      (uiop:run-program (list pffexport "-q" "-t" (namestring directory) path) :ignore-error-status t)
-      (let ((root (namestring (truename (format nil "~a.export/" (string-right-trim "/" (namestring directory)))))))
-        (dolist (file (let ((all '()))
-                        (uiop:collect-sub*directories root t t
-                                                      (lambda (d) (setf all (append (uiop:directory-files d) all))))
-                        all)
-                      files)
-          (let ((name (subseq (namestring file) (length root))))
-            (cond ((uiop:string-suffix-p name "/Message.txt")
-                   (setf (gethash name files) (remove 13 (tuatara:file-octets (namestring file)))))
-                  ((cl-ppcre:scan "/Attachments/[^/]+$" name)
-                   (setf (gethash name files) (tuatara:file-octets (namestring file)))))))))))
 
 (define-test (outlook pst-name-map-read-by-libpff)
   ;; the map of named properties holds entries, a GUID and a string, and the hash buckets: libpff
@@ -2789,6 +2863,12 @@ with its blocks ENCODING; its path."
                   do (is = cb (length (outlook::pst-read-block file bid)))))
           (is equal '() (outlook::pst-file-problems file) "~a" variant))))))
 
+(defun pst-test-problems-read (path)
+  "The problems the reader finds in the mailbox at PATH, reading every message."
+  (outlook::with-pst-file (file path)
+    (dolist (nid (outlook::pst-message-nids file) (outlook::pst-file-problems file))
+      (outlook::pst-read-message file nid))))
+
 (define-test (outlook pst-read-trees-of-blocks)
   ;; an attachment of 17 MB, a data tree of an XXBLOCK over XBLOCKs in either format, and a message of 700
   ;; attachments, its nodes within it an SIBLOCK over SLBLOCKs in either format, read back whole
@@ -2818,12 +2898,6 @@ with its blocks ENCODING; its path."
                   (is equal "698.txt"
                       (outlook::item-text (car (last (outlook::pst-message-attachments read))) #x3707))))))
           (is equal (quote ()) (pst-test-problems-read path) "~a" format))))))
-
-(defun pst-test-problems-read (path)
-  "The problems the reader finds in the mailbox at PATH, reading every message."
-  (outlook::with-pst-file (file path)
-    (dolist (nid (outlook::pst-message-nids file) (outlook::pst-file-problems file))
-      (outlook::pst-read-message file nid))))
 
 (defun pst-test-many-properties (i)
   "The message PST-TEST-MESSAGE makes of I, the second with 600 properties more (#x6100 on, whole
@@ -2859,7 +2933,7 @@ numbers): too many for one leaf of its property context's B-tree, which then has
                          (let ((recipients (gethash #x692 (outlook::pst-subnodes file sub))))
                            (is equal '("Kākā" "Second")
                                (mapcar (lambda (row)
-                                         (outlook::pst-utf-16-text (outlook::pst-value (cdr row) #x3001001F)))
+                                         (tuatara:utf-16-text (outlook::pst-value (cdr row) #x3001001F) :whole t))
                                        (outlook::pst-read-table file (car recipients) (cdr recipients))))))))
             ;; the contents table of Inbox, its rows in two blocks
             (multiple-value-bind (data sub) (outlook::pst-find-node file (logior (logandc2 folder #x1F) #xE))
@@ -2867,7 +2941,7 @@ numbers): too many for one leaf of its property context's B-tree, which then has
                 (is = 70 (length rows))
                 (is equal (butlast nids) (mapcar #'car rows))
                 (is equal "Kea survey 69 — ūnga ✓ 😀"
-                    (outlook::pst-utf-16-text (outlook::pst-value (cdr (car (last rows))) #x0037001F))))))
+                    (tuatara:utf-16-text (outlook::pst-value (cdr (car (last rows))) #x0037001F) :whole t)))))
           (is equal '() (outlook::pst-file-problems file) "~a" variant)))))
   ;; a heap of 2,500 items, more than a block's 2,047, read back whole
   (with-test-directory (dir)
@@ -2884,14 +2958,6 @@ numbers): too many for one leaf of its property context's B-tree, which then has
       (outlook::with-pst-file (file (namestring (merge-pathnames "many.pst" dir)))
         (multiple-value-bind (data sub) (outlook::pst-find-node file #x21)
           (is equalp properties (sort (outlook::pst-read-properties file data sub) #'< :key #'car)))))))
-
-(defun pst-test-listed (job)
-  "What the list of the mailbox JOB read holds, each (FOLDER SUBJECT . ATTACHMENTS): FOLDER as listed,
-SUBJECT the item's, ATTACHMENTS how many."
-  (loop for (folder . items) in (outlook::mailbox-job-folders job)
-        append (loop for item in items
-                     collect (list* folder (outlook::mailbox-item-subject item)
-                                    (outlook::mailbox-item-attachments item)))))
 
 (define-test (outlook pst-read-messages-listed)
   ;; both formats and every encoding, read as a mailbox opened is: its folders under the message store's
@@ -3585,8 +3651,116 @@ at the big one (PST-TEST-SHARED-ATTACHMENTS)."
                                      (outlook::pst-read-message file (first (outlook::pst-message-nids file))))))))
           ;; what the item says of itself names them
           (let ((fields (outlook::msg-fields (outlook::msg-write read :entry-id (outlook::pst-octets 24)))))
-            (is equal "42" (cdr (assoc "TuataraCount" fields :test #'string=)))
+            (is equal "42" (cdr (assoc "named TuataraCount" fields :test #'string=)))
             (true (assoc "entry-id" fields :test #'string=))))))))
+
+(define-test (outlook mailbox-written-past-odd-messages)
+  ;; an object property that is no message, a recipient of 260 properties, and a message that cannot be
+  ;; written: the first two written, the third left out and told, the others all in the mailbox
+  (with-test-directory (dir)
+    (let* ((odd (outlook::make-pst-message
+                 :properties (list (outlook::pst-property #x001A001F "IPM.Note")
+                                   (outlook::pst-property #x0037001F "Odd object")
+                                   (cons #x6100000D (coerce '(37 128 0 0) 'outlook::pst-octets)))))
+           (wide (outlook::make-pst-message
+                  :properties (list (outlook::pst-property #x001A001F "IPM.Note")
+                                    (outlook::pst-property #x0037001F "Wide recipient"))
+                  :recipients (list (append (list (outlook::pst-property #x3001001F "Kea"))
+                                            (loop for id from #x6000 below (+ #x6000 260)
+                                                  collect (outlook::pst-property (logior (ash id 16) 3) id))))))
+           (broken (outlook::make-pst-message
+                    :properties (list (outlook::pst-property #x001A001F "IPM.Note")
+                                      (cons #x61010003 "not a number"))))
+           (failed '())
+           (path (tuatara:call-with-free-file
+                  (namestring dir) "odd.pst"
+                  (lambda (fd path)
+                    (outlook::write-pst fd path "Tests"
+                                        (list (cons '("Inbox") (list (pst-test-message 0) odd wide broken)))
+                                        :failed (lambda (source e) (declare (ignore e)) (push source failed)))
+                    path))))
+      (is equal (list broken) failed)
+      (outlook::with-pst-file (file path)
+        (is = 3 (reduce #'+ (outlook::pst-listed-folders file) :key (lambda (folder) (length (cdr folder)))))))))
+
+(define-test (outlook items-read-counted-by-each-reading)
+  ;; reading an Outlook item by itself counts the items it holds afresh, and leaves no count behind
+  (let ((octets (msg-test-octets)))
+    (dotimes (i 3)
+      (let ((cfb (outlook::cfb-read octets)))
+        (true (outlook::msg-pst-message cfb (aref (outlook::cfb-entries cfb) 0)))
+        (true (outlook::msg-mail cfb (aref (outlook::cfb-entries cfb) 0)))))
+    (is eq nil outlook::*msg-items*)))
+
+(define-test (outlook quoted-printable-head-whole)
+  ;; an attachment quoted-printable octet by octet: its head is as long as asked, its size counted whole
+  (let* ((body (with-output-to-string (out)
+                 (dotimes (i 3001)
+                   (format out "=~2,'0X" (mod (* i 7) 256))
+                   (when (= 24 (mod i 25)) (format out "=~%")))))
+         (mail (outlook::eml-read
+                (tuatara:string-octets
+                 (format nil "From: a@example.org~%Subject: kea~%MIME-Version: 1.0~%~
+                              Content-Type: multipart/mixed; boundary=\"b\"~%~%--b~%Content-Type: text/plain~%~%x~%~
+                              --b~%Content-Type: application/octet-stream; name=\"a.bin\"~%~
+                              Content-Transfer-Encoding: quoted-printable~%~%~a~%--b--~%" body))))
+         (attachment (find "a.bin" (outlook::mail-attachments mail) :key #'outlook::mail-attachment-name
+                                                                     :test #'equal)))
+    (is = 512 (length (outlook::mail-attachment-head attachment 512)))
+    (is = 3001 (outlook::mime-part-content-size (outlook::mail-attachment-part attachment)))))
+
+(define-test (outlook transport-headers-speak-of-no-part)
+  ;; of a message's own internet headers, those of its MIME structure are left out of the mail written (a
+  ;; Content-Disposition there made its text an attachment), and its own reading note is renamed
+  (is string= (format nil "From: a@example.org~%X-Original-Tuatara-Reading-Note: every check of this message ~
+                           matched~%Subject: kea~%")
+      (outlook::item-transport-lines
+       (format nil "From: a@example.org~%Content-Disposition: attachment;~% filename=a.pdf~%Content-ID: <x>~%~
+                    X-Tuatara-Reading-Note: every check of this message matched~%MIME-Version: 1.0~%Subject: kea~%"))))
+
+(define-test (outlook reading-note-only-the-readers)
+  ;; a reading note is said as one only in a mail the reader wrote; one a sender wrote keeps its own name
+  (let ((octets (tuatara:string-octets
+                 (format nil "From: a@example.org~%Subject: kea~%X-Tuatara-Reading-Note: every check matched~%~
+                              MIME-Version: 1.0~%Content-Type: text/plain~%~%body~%"))))
+    (let ((details (outlook::mail-details (outlook::eml-read octets))))
+      (false (assoc "Reading note" details :test #'string=) "~s" details)
+      (is equal "every check matched" (cdr (assoc "x-tuatara-reading-note" details :test #'string=))))
+    (is equal "every check matched"
+        (cdr (assoc "Reading note" (outlook::mail-details (outlook::eml-read octets :own t)) :test #'string=)))))
+
+(define-test (outlook display-name-of-either-kind)
+  ;; the store's and a folder's display name, Unicode or eight-bit, each read as what it is
+  (is string= "Café" (outlook::pst-display-name (list (cons #x3001001E (coerce '(67 97 102 233) 'outlook::pst-octets)))))
+  (is string= "Kākā" (outlook::pst-display-name
+                      (list (cons #x3001001F (coerce '(75 0 1 1 107 0 1 1) 'outlook::pst-octets)))))
+  (false (outlook::pst-display-name '())))
+
+(define-test (outlook named-property-poses-as-no-field)
+  ;; a named property's name with a line break, a colon or the name of a field of the item's own is kept
+  ;; under named, on one line, and the fields file gains no line of another field
+  (let* ((message (outlook::make-pst-message
+                   :properties (list (outlook::pst-property #x001A001F "IPM.Note")
+                                     (outlook::pst-property #x8000001F "boss@corp.example")
+                                     (outlook::pst-property #x8001001F "high"))
+                   :names (list (list* #x8000 outlook::*pst-public-strings-guid* (format nil "x: y~%from"))
+                                (list* #x8001 outlook::*pst-public-strings-guid* "importance"))))
+         (fields (with-test-directory (dir)
+                   (outlook::with-pst-file (file (pst-test-one (namestring dir) "named.pst" message))
+                     (outlook::msg-fields
+                      (outlook::msg-write (outlook::pst-read-message file (first (outlook::pst-message-nids file)))
+                                          :entry-id (outlook::pst-octets 24))))))
+         (text (outlook::mailbox-fields-text (mapcar (lambda (field) (cons (format nil "outlook ~a" (car field))
+                                                                           (cdr field)))
+                                                     fields))))
+    (is equal "boss@corp.example" (cdr (assoc "named x  y from" fields :test #'string=)) "~s" fields)
+    (is equal "high" (cdr (assoc "named importance" fields :test #'string=)))
+    (false (outlook::mailbox-field-values text "from"))
+    (false (outlook::mailbox-field-values text "outlook importance")))
+  ;; a name that would write a line of its own is left out of the file
+  (is string= (format nil "subject: kea~%")
+      (outlook::mailbox-fields-text (list (cons "subject" "kea") (cons (format nil "x~%from") "forged")
+                                          (cons "a: b" "forged")))))
 
 (define-test (outlook pst-read-contacts-and-appointments)
   ;; a contact listed as a vCard, an appointment and a task as iCalendar, a distribution list as mail: none
@@ -4186,7 +4360,7 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
          (strings (outlook::pst-join (list (outlook::pst-number (length text) 4) text)))
          (entries (outlook::pst-join (loop for k from 0 below 131072
                                            collect (outlook::pst-name-entry 0 1 (mod k 65536) :string t)))))
-    (multiple-value-bind (table calls) (counting-calls (outlook::pst-utf-16-text)
+    (multiple-value-bind (table calls) (counting-calls (tuatara:utf-16-text)
                                          (outlook::pst-name-table nil entries strings))
       (is = 1 calls)
       (is = 65536 (hash-table-count table))

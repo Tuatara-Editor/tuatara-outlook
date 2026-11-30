@@ -194,18 +194,19 @@ left out."
 
 ;;; Transfer encodings
 
-(defun mime-quoted-printable-octets (octets &key (start 0) (end (length octets)))
-  "The octets quoted-printable in OCTETS from START below END stands for: =XX
-the octet XX, = at a line's end joining it to the next, the rest as it is."
-  (let ((out (make-array (- end start) :element-type '(unsigned-byte 8) :fill-pointer 0)) (i start))
+(defun mime-quoted-printable-each (octets start end function)
+  "Call FUNCTION on each octet quoted-printable in OCTETS from START below END
+stands for, in order: =XX the octet XX, = at a line's end joining it to the
+next, the rest as it is."
+  (let ((i start))
     (flet ((hex (o) (cond ((<= 48 o 57) (- o 48)) ((<= 65 o 70) (- o 55)) ((<= 97 o 102) (- o 87)))))
       (loop while (< i end)
             do (let ((o (aref octets i)))
                  (if (/= o 61)
-                     (progn (vector-push o out) (incf i))
+                     (progn (funcall function o) (incf i))
                      (let ((a (and (< (+ i 1) end) (hex (aref octets (+ i 1)))))
                            (b (and (< (+ i 2) end) (hex (aref octets (+ i 2))))))
-                       (cond ((and a b) (vector-push (+ (* 16 a) b) out) (incf i 3))
+                       (cond ((and a b) (funcall function (+ (* 16 a) b)) (incf i 3))
                              ;; a soft line break: = then spaces then the line's end
                              ((let ((j (1+ i)))
                                 (loop while (and (< j end) (member (aref octets j) '(32 9))) do (incf j))
@@ -214,7 +215,13 @@ the octet XX, = at a line's end joining it to the next, the rest as it is."
                                        (setf i (+ j 2))
                                        t)
                                       ((= j end) (setf i end) t))))
-                             (t (vector-push o out) (incf i))))))))
+                             (t (funcall function o) (incf i))))))))))
+
+(defun mime-quoted-printable-octets (octets &key (start 0) (end (length octets)))
+  "The octets quoted-printable in OCTETS from START below END stands for
+\(MIME-QUOTED-PRINTABLE-EACH)."
+  (let ((out (make-array (- end start) :element-type '(unsigned-byte 8) :fill-pointer 0)))
+    (mime-quoted-printable-each octets start end (lambda (o) (vector-push o out)))
     (coerce out '(simple-array (unsigned-byte 8) (*)))))
 
 ;;; Written
@@ -429,7 +436,8 @@ given."
 
 (defun mime-part-content-size (part &key (most *outlook-largest-file*))
   "How many octets MIME-PART-CONTENT gives of PART, worked out without
-decoding a base64 or plain body: three for every four letters of base64."
+decoding it: three for every four letters of base64, the octets
+quoted-printable stands for counted as they are found."
   (let* ((octets (mime-part-octets part))
          (start (mime-part-body-start part))
          (end (min (mime-part-body-end part) (+ start most)))
@@ -438,7 +446,10 @@ decoding a base64 or plain body: three for every four letters of base64."
            (floor (* 3 (count-if (lambda (o) (or (<= 65 o 90) (<= 97 o 122) (<= 48 o 57) (= o 43) (= o 47)))
                                  octets :start start :end end))
                   4))
-          ((string= encoding "quoted-printable") (length (mime-part-content part :most most)))
+          ((string= encoding "quoted-printable")
+           (let ((count 0))
+             (mime-quoted-printable-each octets start end (lambda (o) (declare (ignore o)) (incf count)))
+             count))
           (t (- end start)))))
 
 (defun mail-attachment-contents (attachment)
@@ -465,8 +476,9 @@ decoding them where it can be."
 fewer, decoding no more of them than that takes."
   (let ((octets (mail-attachment-octets attachment)) (part (mail-attachment-part attachment)))
     (cond (octets (subseq octets 0 (min count (length octets))))
-          ;; base64 takes four letters for three octets, and its lines end in two more
-          (part (let ((head (mime-part-content part :most (* 2 count))))
+          ;; base64 takes four letters for three octets, quoted-printable up to three for one, and the lines of
+          ;; either end in a few more
+          (part (let ((head (mime-part-content part :most (* 4 count))))
                   (subseq head 0 (min count (length head)))))
           (t (make-array 0 :element-type '(unsigned-byte 8))))))
 
@@ -566,11 +578,13 @@ besides those every message shows; and those the reading of a mailbox adds,
 what it found wrong in the message (X-Tuatara-Reading-Note), as readpst
 added its own (X-libpst-...).")
 
-(defun mime-mail (part &key (depth 0))
+(defun mime-mail (part &key (depth 0) own)
   "The MAIL the internet mail PART (MIME-READ) is: its headers, its body (its
-plain text, else its HTML read as text), its HTML, its attachments, a message among
-them read as one to a depth of *OUTLOOK-NESTING-LIMIT*, and its headers
-whole."
+plain text, else its HTML read as text), its HTML, its attachments, a message
+among them read as one to a depth of *OUTLOOK-NESTING-LIMIT*, and its headers
+whole. OWN when the mail is one the mailbox reader wrote: only then is an
+X-Tuatara-Reading-Note shown as a reading note, else by its own name, as any
+header a sender may write."
   (flet ((header (name) (let ((value (mime-header part name))) (and value (mime-decode-words value)))))
     (let* ((leaves (mime-leaves part))
            (body (mime-body-part leaves))
@@ -590,9 +604,10 @@ whole."
       (dolist (name *mail-shown-headers*)
         (mail-detail mail (string-capitalize name) (header name)))
       (loop for (name . value) in (mime-part-headers part)
-            when (string= name "x-tuatara-reading-note")
+            when (and own (zerop depth) (string= name "x-tuatara-reading-note"))
               do (mail-detail mail "Reading note" (mime-decode-words value))
-            when (uiop:string-prefix-p "x-libpst-" name)
+            when (or (uiop:string-prefix-p "x-libpst-" name)
+                     (and (not (and own (zerop depth))) (string= name "x-tuatara-reading-note")))
               do (mail-detail mail name (mime-decode-words value)))
       (when body
         (if (string= (mime-part-type body) "text/html")
@@ -628,9 +643,10 @@ whole."
       (setf (mail-attachments mail) (nreverse (mail-attachments mail)))
       mail)))
 
-(defun eml-read (octets)
-  "The MAIL a saved internet mail's OCTETS hold."
-  (mime-mail (mime-read octets)))
+(defun eml-read (octets &key own)
+  "The MAIL a saved internet mail's OCTETS hold; OWN when the mailbox reader
+wrote it (MIME-MAIL)."
+  (mime-mail (mime-read octets) :own own))
 
 ;;; HTML read as text
 

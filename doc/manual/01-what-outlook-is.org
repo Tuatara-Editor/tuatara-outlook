@@ -73,7 +73,6 @@ package is loaded:
 (bind-key "O" 'outlook-open-attachment-outside :map 'outlook-view-mode)
 (bind-key "T" 'outlook-view-file-text :map 'outlook-view-mode)
 (bind-key "P" 'outlook-view-pages :map 'outlook-view-mode)
-(bind-key "h" 'outlook-back-to-directory :map 'outlook-mailbox-mode)
 (bind-key "C" 'outlook-export :map 'outlook-mailbox-mode)
 (bind-key "+" 'outlook-label :map 'outlook-mailbox-mode)
 (bind-key "-" 'outlook-unlabel :map 'outlook-mailbox-mode)

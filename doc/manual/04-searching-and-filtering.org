@@ -79,8 +79,9 @@ in the mailbox as it was listed:
   sender-name=, =outlook sender-address-type=, =outlook sender-email-address=,
   =outlook sent-representing-name=, =outlook display-to=, =outlook entry-id=,
   =outlook creation-time= and so on. Its named properties are given by what they
-  stand for, =outlook Keywords=, or, named by a number, by the property set's
-  word and the number, =outlook address-8083=.
+  stand for after the word =named=, =outlook named Keywords=, on one line with
+  any colon made a space, so that none poses as another field; or, named by a
+  number, by the property set's word and the number, =outlook address-8083=.
 
 The question names beside each whether it is a header or one of these. The names
 Tuatara makes up hold a space, which no header's name may, so a header such as

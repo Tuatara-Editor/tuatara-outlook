@@ -128,9 +128,10 @@ recipients of each kind, else of the item's own lists of names."
 (defun item-transport-lines (text)
   "The internet headers TEXT, as an item keeps them, as lines of mail: lines
 ended by line feeds, the empty ones and those neither a header nor its
-continuation left out, as are the headers of its MIME structure
-\(Content-Type, Content-Transfer-Encoding, MIME-Version), which the mail
-written has of its own."
+continuation left out, as are the headers of its MIME structure (MIME-Version
+and every Content- header), which speak of a part the mail written makes of
+its own; an X-Tuatara-Reading-Note of its own is written as
+X-Original-Tuatara-Reading-Note, as only the reader writes the first."
   (let ((keep t))
     (with-output-to-string (out)
       (dolist (line (uiop:split-string (remove #\Return text) :separator '(#\Newline)))
@@ -139,10 +140,13 @@ written has of its own."
                (when keep (write-line line out)))
               ((let ((colon (position #\: line)))
                  (and colon (plusp colon) (mailbox-header-name-p (subseq line 0 colon))))
-               (setf keep (not (member (string-downcase (subseq line 0 (position #\: line)))
-                                       '("content-type" "content-transfer-encoding" "mime-version")
-                                       :test #'string=)))
-               (when keep (write-line line out)))
+               (let ((name (string-downcase (subseq line 0 (position #\: line)))))
+                 (setf keep (not (or (uiop:string-prefix-p "content-" name) (string= name "mime-version"))))
+                 (when keep
+                   (write-line (if (string= name "x-tuatara-reading-note")
+                                   (concatenate 'string "X-Original-" (subseq line (length "X-")))
+                                   line)
+                               out))))
               (t (setf keep nil)))))))
 
 (defun item-header-text (message notes)

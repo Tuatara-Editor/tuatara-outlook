@@ -24,20 +24,20 @@
   (private-state-directory "outlook/labels/"))
 
 (defun mailbox-clean-label (text)
-  "TEXT, a label as typed, as it is kept: on one line, a tab or a comma made a
-space, the spaces around it taken off; NIL when nothing is left."
-  (let ((label (string-trim " " (substitute-if #\Space (lambda (c) (find c '(#\Tab #\,))) (one-line text)))))
+  "TEXT, a label as typed, as it is kept: on one line (ONE-LINE, which makes a
+tab a space), a comma made a space, the spaces around it taken off; NIL when
+nothing is left."
+  (let ((label (string-trim " " (substitute #\Space #\, (one-line text)))))
     (and (plusp (length label)) label)))
 
 (defun mailbox-message-identity (part folder)
   "What a message of a mailbox, PART (MIME-READ) in FOLDER, is known by from one
 reading of the mailbox to the next: its folder, its Message-ID (empty when it
-has none) and the SHA-256 sum of its headers as written, apart by
-tabs, a tab within either made a space. Two messages of one folder alike in
+has none) and the SHA-256 sum of its headers as written, apart by tabs, each
+of the first two on one line (ONE-LINE, which leaves no tab). Two messages of one folder alike in
 all three are told apart by their order (MAILBOX-NUMBER-IDENTITIES)."
   (let ((id (mime-header part "message-id")))
-    (format nil "~a~c~a~c~a" (substitute #\Space #\Tab (one-line folder)) #\Tab
-            (if id (substitute #\Space #\Tab (one-line (string-trim " " id))) "") #\Tab
+    (format nil "~a~c~a~c~a" (one-line folder) #\Tab (if id (one-line id) "") #\Tab
             (octets-sha256 (mime-part-octets part) :start (mime-part-start part) :end (mime-part-header-end part)))))
 
 (defun mailbox-number-identities (folders)
@@ -82,10 +82,11 @@ makes no sense is passed over."
 (defun mailbox-meta-text (meta)
   "The journal's line for META, a list of a mailbox's file name, path, size,
 SHA-256 sum and when its labels last changed (a universal time): @, a tab,
-mailbox, and the five apart by tabs, a tab within a name or path made a space."
+mailbox, and the five apart by tabs, the name and the path on one line
+\(ONE-LINE, which leaves no tab)."
   (destructuring-bind (name path size sum changed) meta
-    (format nil "@~cmailbox~c~a~c~a~c~d~c~a~c~d~%" #\Tab #\Tab (substitute #\Space #\Tab (one-line name)) #\Tab
-            (substitute #\Space #\Tab (one-line path)) #\Tab size #\Tab sum #\Tab changed)))
+    (format nil "@~cmailbox~c~a~c~a~c~d~c~a~c~d~%" #\Tab #\Tab (one-line name) #\Tab (one-line path) #\Tab size
+            #\Tab sum #\Tab changed)))
 
 (defun mailbox-meta-line (job &optional changed)
   "The journal's line telling which mailbox the labels of JOB, a mailbox read,
@@ -123,7 +124,7 @@ before it is written again with those alone.")
   "Write the labels journal at PATH again with only the lines putting on the
 labels it leaves, holding its lock so that no session's line is lost
 meanwhile; when it holds more than twice as many lines as that, and
-*MAILBOX-JOURNAL-SLACK* more."
+*MAILBOX-JOURNAL-SLACK* more. True when it wrote it again."
   (call-with-state-lock
    path
    (lambda ()
@@ -139,17 +140,22 @@ meanwhile; when it holds more than twice as many lines as that, and
                          (maphash (lambda (identity labels)
                                     (dolist (label labels) (write-string (mailbox-label-line "+" label identity) out)))
                                   table))
-                       :mode #o600))))
+                       :mode #o600)
+         t)))
    :wait 5))
 
-(defun mailbox-labels-name (sum)
+(defparameter *mailbox-with-deleted-ending* ".with-deleted"
+  "What a labels journal's name ends in when it is the one kept while deleted
+items are read (MAILBOX-LABELS-NAME).")
+
+(defun mailbox-labels-name (sum &optional (deleted *outlook-include-deleted*))
   "The name of the labels journal of the mailbox whose SHA-256 sum is SUM, as
-it is read now: SUM, or SUM.with-deleted while *OUTLOOK-INCLUDE-DELETED* has
-deleted items listed too. The two are kept apart, as they were when readpst
+it is read with DELETED items or without: SUM, or SUM.with-deleted when
+deleted items are listed too, as *OUTLOOK-INCLUDE-DELETED* says unless given. The two are kept apart, as they were when readpst
 read mailboxes and numbered a folder's items in its own order, deleted ones
 among them, so that the order telling alike messages apart
 \(MAILBOX-NUMBER-IDENTITIES) changed with the setting."
-  (format nil "~a~:[~;.with-deleted~]" sum *outlook-include-deleted*))
+  (if deleted (concatenate 'string sum *mailbox-with-deleted-ending*) sum))
 
 (defun mailbox-read-labels (name)
   "The labels kept in the labels journal NAME (MAILBOX-LABELS-NAME), a table from each
@@ -157,11 +163,11 @@ message's identity (MAILBOX-MESSAGE-IDENTITY) to its labels; empty when none
 are kept. They are a journal, every change a line added at its end, read from
 the first (MAILBOX-REPLAY-LABELS), and written again shorter when it has
 grown long (MAILBOX-COMPACT-LABELS)."
-  (let ((path (path-join (mailbox-label-directory) name)))
-    (when (> (length (mailbox-journal-lines path)) *mailbox-journal-slack*)
-      (mailbox-compact-labels path))
-    (let ((lines (mailbox-journal-lines path)))
-      (values (mailbox-replay-labels lines) (mailbox-journal-meta lines) (and lines t)))))
+  (let* ((path (path-join (mailbox-label-directory) name))
+         (lines (mailbox-journal-lines path)))
+    (when (and (> (length lines) *mailbox-journal-slack*) (mailbox-compact-labels path))
+      (setf lines (mailbox-journal-lines path)))
+    (values (mailbox-replay-labels lines) (mailbox-journal-meta lines) (and lines t))))
 
 (defun mailbox-note-mailbox (job meta)
   "Add a line to the labels journal of JOB, a mailbox just read, telling what

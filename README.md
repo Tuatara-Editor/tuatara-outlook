@@ -8,10 +8,10 @@ Outlook items (`.msg`), saved mail (`.eml`) and Outlook mailboxes (`.pst`,
 part of the editor.
 
 It is made for examining mail from evidence. It is no mail client: it signs in
-to no account and sends nothing. Nothing in a message is run, an
-attachment is opened only when you ask and from a private copy, and the files
-read are never changed. A mailbox is read by the package itself, in a sandbox,
-however large it is.
+to no account and sends nothing. Nothing in a message is run, an attachment is
+opened only when you ask and from a private copy, and the files read are never
+changed. A mailbox is read by the package itself, in a sandbox, however large it
+is.
 
 Once it is loaded, opening one of these files shows a message, or a list of the
 messages of a mailbox, which can be searched, filtered, labelled and copied out.
@@ -24,7 +24,7 @@ The manual says how, with every key, command and setting.
 
 ## What it needs
 
-- Tuatara 0.90.47 or later.
+- Tuatara 0.90.51 or later.
 - bubblewrap, to read a mailbox. Tuatara needs it for every file from outside.
 - WeasyPrint, only to see a message as it looks (`C-c p`).
 
@@ -54,7 +54,7 @@ The manual says how, with every key, command and setting.
 
 The package binds no key of one character, so that its keys never clash with
 yours. The manual's first chapter gives the lines for your init file that bind
-them: [What outlook is, Keys](https://tuatara-editor.github.io/tuatara-outlook/).
+them: [What outlook is, Keys](https://tuatara-editor.github.io/tuatara-outlook/01-what-outlook-is.html#keys).
 
 ## On a machine without internet
 
@@ -63,8 +63,10 @@ On a machine with internet:
 
 ```sh
 git clone https://github.com/Tuatara-Editor/tuatara-outlook
-git -C tuatara-outlook verify-tag "$(git -C tuatara-outlook describe --tags --abbrev=0)"
+git -C tuatara-outlook verify-commit HEAD
 ```
+
+The second command checks who signed the last commit.
 
 Copy the directory to the other machine, for instance to
 `~/tuatara-packages/tuatara-outlook`, install WeasyPrint there from the
@@ -86,7 +88,7 @@ internet".
   against which the package's reading was checked.
 - WeasyPrint: how a message is drawn as it looks.
 
-## License
+## Licence
 
 GPL-3.0-or-later; see `LICENSE` at the top of this repository.
 

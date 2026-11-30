@@ -77,13 +77,13 @@ this. A mailbox of 50 GB needs four.")
 (defconstant +pst-most-problems+ 100
   "The most problems of one mailbox kept in words; the rest are counted.")
 
-(define-record (pst-file (:constructor %make-pst-file (path stream size)) (:copier nil))
-  "A mailbox open for reading at PATH through STREAM, SIZE octets. FORMAT is
+(define-record (pst-file (:constructor %make-pst-file (path fd size)) (:copier nil))
+  "A mailbox open for reading at PATH as the file descriptor (FD), SIZE octets. FORMAT is
 :unicode or :ansi; CRYPT how its data blocks are encoded. NODES and BLOCKS are
 its two B-trees' leaves. NAMES is the map of named properties once read.
 PROBLEMS is what was found wrong, in words, with PROBLEM-COUNT how many."
   (path nil :documentation "The path of the mailbox PST-FILE is open at.")
-  (stream nil :documentation "The stream PST-FILE is read through.")
+  (fd nil :documentation "The file descriptor (FD) PST-FILE is read through, at offsets (READ-FD-AT).")
   (size nil :documentation "The octets in PST-FILE.")
   (format nil :documentation "The format of PST-FILE, :unicode or :ansi.")
   (crypt nil :documentation "How the data blocks of PST-FILE are encoded: 0 as they are, 1 permuted, 2 cyclic.")
@@ -115,9 +115,8 @@ first +PST-MOST-PROBLEMS+ kept in words, the rest only counted."
 PST-UNREADABLE when any lies outside the file."
   (when (or (minusp at) (minusp count) (> (+ at count) (pst-file-size file)))
     (pst-fail "~:d octets at offset ~:d lie past the end of the file (~:d octets)" count at (pst-file-size file)))
-  (let ((octets (pst-octets count)) (stream (pst-file-stream file)))
-    (file-position stream at)
-    (unless (= count (read-sequence octets stream))
+  (let ((octets (pst-octets count)))
+    (unless (= count (read-fd-at (pst-file-fd file) octets at :path (pst-file-path file)))
       (pst-fail "the file ended before offset ~:d" (+ at count)))
     octets))
 
@@ -315,31 +314,27 @@ when it has no such node."
     (let ((index (pst-search nids nid)))
       (and index (values (svref datas index) (svref subs index) (svref parents index))))))
 
-(defun pst-open (path)
-  "The mailbox at PATH open for reading (a PST-FILE): its header read and its
-two B-trees walked, its map of named properties read (PST-NAMES); a
-PST-UNREADABLE saying why when it cannot be read. The caller closes it
-\(PST-CLOSE)."
-  (let ((stream (open path :element-type '(unsigned-byte 8))))
-    (handler-bind ((error (lambda (condition) (declare (ignore condition)) (close stream))))
-      (let ((file (%make-pst-file path stream (file-length stream))))
-        (multiple-value-bind (nodes blocks) (pst-read-header file)
-          (unless (member (pst-file-crypt file) '(0 1 2))
-            (pst-fail "its blocks are encoded in a way [MS-PST] does not describe (~d)" (pst-file-crypt file)))
-          (pst-read-btrees file nodes blocks))
-        (pst-names file)
-        file))))
-
-(defun pst-close (file)
-  "Close the mailbox FILE (PST-OPEN)."
-  (close (pst-file-stream file)))
+(defun call-with-pst-file (path function)
+  "Call FUNCTION with the mailbox at PATH, a native name taken as it is, open
+for reading (a PST-FILE): its header read and its two B-trees walked, its map
+of named properties read (PST-NAMES); a PST-UNREADABLE saying why when it
+cannot be read. Read through a file descriptor (CALL-WITH-FILE), its access
+time left alone; closed however FUNCTION ends. Returns what FUNCTION returns."
+  (call-with-file path
+                  (lambda (fd name size)
+                    (let ((file (%make-pst-file name fd size)))
+                      (multiple-value-bind (nodes blocks) (pst-read-header file)
+                        (unless (member (pst-file-crypt file) '(0 1 2))
+                          (pst-fail "its blocks are encoded in a way [MS-PST] does not describe (~d)"
+                                    (pst-file-crypt file)))
+                        (pst-read-btrees file nodes blocks))
+                      (pst-names file)
+                      (funcall function file)))))
 
 (defmacro with-pst-file ((file path) &body body)
-  "Run BODY with FILE the mailbox at PATH open for reading (PST-OPEN), closed
-however BODY ends."
-  `(let ((,file (pst-open ,path)))
-     (unwind-protect (progn ,@body)
-       (pst-close ,file))))
+  "Run BODY with FILE the mailbox at PATH open for reading (CALL-WITH-PST-FILE),
+closed however BODY ends."
+  `(call-with-pst-file ,path (lambda (,file) ,@body)))
 
 ;;; The node database: blocks, data trees and subnode trees
 
@@ -379,7 +374,7 @@ budget (*PST-BUDGET*): a PST-UNREADABLE once that is spent."
             (if (logtest bid 2)
                 data
                 (case (pst-file-crypt file)
-                  (1 (pst-unpermute data))
+                  (1 (pst-substitute data *pst-unpermutation*))
                   (2 (pst-cyclic data (logand bid #xFFFFFFFF)))
                   (t data)))))))))
 
@@ -707,8 +702,8 @@ read."
       (multiple-value-bind (data sub) (pst-find-node file #x21)
         (unless data (pst-fail "it has no message store"))
         (let ((properties (pst-read-properties file data sub)))
-          (values (let ((name (or (pst-value properties #x3001001F) (pst-value properties #x3001001E))))
-                    (and name (plusp (length name)) (pst-string-text #x3001001F name)))
+          (values (let ((name (pst-display-name properties)))
+                    (and name (plusp (length name)) name))
                   (pst-value properties #x0FF90102)
                   (or (pst-entry-nid (pst-value properties #x35E00102)) #x8022)
                   (or (pst-entry-nid (pst-value properties #x35E30102)) #x8062))))
@@ -722,7 +717,7 @@ Unicode string, else eight-bit characters in CHARSET (windows-1252 when NIL),
 the nulls after either left out."
   (string-right-trim (string (code-char 0))
                      (if (= #x001F (pst-property-type tag))
-                         (pst-utf-16-text octets)
+                         (utf-16-text octets :whole t)
                          (charset-text octets (or charset "windows-1252")))))
 
 ;;; Messaging: folders
@@ -737,14 +732,18 @@ MESSAGES its messages', each a list in order."
   (children '() :documentation "The NIDs of the folders in PST-READ-FOLDER, a list in order.")
   (messages '() :documentation "The NIDs of the messages in PST-READ-FOLDER, a list in order."))
 
+(defun pst-display-name (properties)
+  "The display name PROPERTIES (PST-READ-PROPERTIES) give, as text: the Unicode
+one, else the eight-bit one (PST-STRING-TEXT); NIL when they give none."
+  (let ((tag (find-if (lambda (tag) (assoc tag properties)) '(#x3001001F #x3001001E))))
+    (and tag (pst-string-text tag (pst-value properties tag)))))
+
 (defun pst-folder-display-name (file nid data-bid sub-bid)
   "The name of the folder NID of the mailbox FILE whose properties' node has
 the data tree DATA-BID and subnode tree SUB-BID: its display name, \"\" for
 none; NIL, noted, when its properties cannot be read."
   (handler-case
-      (let* ((properties (pst-read-properties file data-bid sub-bid))
-             (tag (find-if (lambda (tag) (assoc tag properties)) '(#x3001001F #x3001001E))))
-        (if tag (pst-string-text tag (pst-value properties tag)) ""))
+      (or (pst-display-name (pst-read-properties file data-bid sub-bid)) "")
     (pst-unreadable (condition)
       (pst-problem file (format nil "folder ~x could not be read: ~a" nid condition))
       nil)))
@@ -842,15 +841,17 @@ attachment that cannot be read is one whose name says so."
                                   (pst-unreadable (condition)
                                     (pst-note file "its table of attachments could not be read: ~a" condition)
                                     '())))))
+           (listed-table (let ((table (make-hash-table)))
+                           (dolist (nid listed table) (setf (gethash nid table) t))))
            (unlisted (sort (loop for nid being the hash-keys of subnodes
-                                 when (and (= 5 (logand nid #x1F)) (not (member nid listed))) collect nid)
+                                 when (and (= 5 (logand nid #x1F)) (not (gethash nid listed-table))) collect nid)
                            #'<))
            (attachments
              (loop for nid in (append listed unlisted)
                    for node = (gethash nid subnodes)
                    collect (handler-case
                                (progn (unless node (pst-fail "it is listed but not in the message"))
-                                      (when (member nid unlisted)
+                                      (unless (gethash nid listed-table)
                                         (pst-note file "attachment ~x is not listed in its message's table" nid))
                                       (pst-attachment-in file node depth seen))
                              (pst-unreadable (condition)

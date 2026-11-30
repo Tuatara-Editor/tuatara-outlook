@@ -60,9 +60,8 @@ file's name, the path it was last opened from, its size, its SHA-256 sum and
 when its labels last changed. A file from before it existed still reads, and is
 given the line the next time its mailbox is opened.
 
-Labels put on when readpst read mailboxes were kept under the headers readpst
-wrote, which the package writes otherwise. They stay in the labels file, and the
-label manager shows them, but they show on no message read now.
+Labels from before the package read mailboxes itself stay in the labels file
+and the label manager shows them, but they show on no message.
 
 ** The label manager
 
@@ -99,8 +98,8 @@ much room they take.
 |                   | after they were forgotten.                             |
 
 Each change is lines added to the mailbox's journal, so labels another session
-put on meanwhile stay. Earlier versions kept a =names= file in the labels
-directory. It is left where it is and ignored, and can be deleted.
+put on meanwhile stay. A =names= file in the labels directory, left by earlier
+versions, is ignored and can be deleted.
 
 The manager reads and changes the journals in the background, so it never holds
 the editor up. The heading says what is under way, and a second change waits for

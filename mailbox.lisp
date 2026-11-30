@@ -31,9 +31,8 @@
 
 (define-major-mode outlook-mailbox-mode sectioned-list-mode
   "An Outlook mailbox (personal storage table, .pst, or offline storage table,
-.ost) read, with its folders, and under each
-its messages, a line each: when it was sent, whom from, how many attachments
-it has and its subject.
+.ost) read, with its folders, and under each its messages, a line each: when
+it was sent, whom from, how many attachments it has and its subject.
 \\<outlook-mailbox-mode>\\[list-visit] or \\`l' opens the message on the line, read
 only, the matches of the list's filters lit in it. \\`P' there shows it as it
 looks and \\`q' comes back. \\[list-visit-other] opens it in another window,
@@ -885,36 +884,41 @@ when it is closed any other way, until unused for *CACHE-KEEP*."
 on call it: 3 messages marked."
   "message")
 
+(defun mailbox-message-view (list item &key preview)
+  "The buffer showing ITEM, a message of the mailbox listed in LIST, read only
+and in the background, nothing in it run and nothing it points to fetched, the
+matches of the filters narrowing the list lit in it. With PREVIEW, the one of
+its own for the preview beside the list; else at its end the attachments of
+the earlier messages of its conversation the mailbox holds
+\(MAILBOX-EARLIER-ITEMS), found by the reading job."
+  (let* ((job (buffer-local list 'mailbox-job))
+         (tables (and (not preview) job (mailbox-job-threads job)))
+         (view (mail-view-buffer (mailbox-item-path item)
+                                 :safe t :name (mailbox-item-subject item) :item (mailbox-item-msg item)
+                                 :preview preview :own t
+                                 :earlier (and tables
+                                               (lambda ()
+                                                 (loop for (earlier . how) in (mailbox-earlier-items tables item)
+                                                       collect (cons (mailbox-item-path earlier)
+                                                                     (mailbox-earlier-words earlier how))))))))
+    (light-search-filters list view)
+    view))
+
 (defmethod visit-entry ((mode outlook-mailbox-mode) list item other)
-  "Open ITEM of the mailbox listed in LIST: a message as one, read only, the
-matches of the filters narrowing the list lit in it, and at its end the
-attachments of the earlier messages of its conversation the mailbox holds
-\(MAILBOX-EARLIER-ITEMS); a contact or an appointment as its text, safely;
-with OTHER in another window, the list staying where it is."
-  (let ((show (if other (lambda (buffer) (pop-to-buffer buffer :other t)) (lambda (buffer) (show-buffer buffer))))
-        (job (buffer-local list 'mailbox-job)))
+  "Open ITEM of the mailbox listed in LIST: a message as one (MAILBOX-MESSAGE-VIEW);
+a contact or an appointment as its text, safely; with OTHER in another
+window, the list staying where it is."
+  (let ((show (if other (lambda (buffer) (pop-to-buffer buffer :other t)) (lambda (buffer) (show-buffer buffer)))))
     (if (mailbox-item-message item)
-        (let ((view (mail-view-buffer (mailbox-item-path item)
-                                      :safe t :name (mailbox-item-subject item) :item (mailbox-item-msg item)
-                                      :earlier (and job (mailbox-job-threads job)
-                                                    (loop for (earlier . how)
-                                                            in (mailbox-earlier-items (mailbox-job-threads job) item)
-                                                          collect (cons (mailbox-item-path earlier)
-                                                                        (mailbox-earlier-words earlier how)))))))
-          (funcall show view)
-          (light-search-filters list view))
+        (funcall show (mailbox-message-view list item))
         (visit-path (mailbox-item-path item) :safe t :show show))))
 
 (defmethod preview-entry ((mode outlook-mailbox-mode) list item)
-  "ITEM of the mailbox listed in LIST, beside the list: a message read in the
-background into a buffer of its own for the preview, as a message is shown,
-nothing in it run and nothing it points to fetched, the matches of the
-list's filters lit in it; a contact or an appointment said to be one."
+  "ITEM of the mailbox listed in LIST, beside the list: a message in a buffer
+of its own for the preview (MAILBOX-MESSAGE-VIEW); a contact or an
+appointment said to be one."
   (if (mailbox-item-message item)
-      (let ((view (mail-view-buffer (mailbox-item-path item) :safe t :name (mailbox-item-subject item) :preview t
-                                                             :item (mailbox-item-msg item))))
-        (light-search-filters list view)
-        (values view t))
+      (values (mailbox-message-view list item :preview t) t)
       (values (side-preview-note (native-file-name (mailbox-item-path item))
                                  (substitute-command-keys
                                   (concatenate 'string "A contact or an appointment: "
@@ -1069,7 +1073,7 @@ kept, its named ones with what they stand for (MSG-PST-MESSAGE); an error
 when it is no message or no Outlook item was written of it."
   (cond ((not (mailbox-item-message item)) (error "not a message"))
         ((null (mailbox-item-msg item)) (error "no Outlook item was written of it"))
-        (t (let ((cfb (cfb-read (file-octets (mailbox-item-msg item)))) (*msg-items* '()))
+        (t (let ((cfb (cfb-read (file-octets (mailbox-item-msg item)))))
              (msg-pst-message cfb (aref (cfb-entries cfb) 0))))))
 
 (defun mailbox-export-pst-work (job)
@@ -1094,7 +1098,11 @@ cannot be read. The file is deleted when the job is stopped or fails."
                                                       (error (e)
                                                         (push (cons item (princ-to-string e))
                                                               (mailbox-export-job-not-copied job))
-                                                        nil))))))
+                                                        nil)))
+                                            :failed (lambda (item e)
+                                                      (decf (mailbox-export-job-copied job))
+                                                      (push (cons item (princ-to-string e))
+                                                            (mailbox-export-job-not-copied job))))))
               (setf done t))
          (unless done
            (handler-case (remove-file path) (file-system-error () nil))
