@@ -113,7 +113,8 @@ and true when the headers were cut short, past *MIME-HEADER-LIMIT* of them or
   "TEXT, a header's value such as text/plain; charset=\"utf-8\", as two
 values: what comes before its first ; in lower case, and its parameters,
 each (NAME . VALUE), NAME in lower case, a value given in parts or in a
-charset of its own (name*0*=utf-8''%C3%A9...) put together and decoded."
+charset of its own (name*0*=utf-8''%C3%A9...) put together and decoded. A
+part numbered with more than four digits is no part, and is not read as one."
   (let* ((parts (mime-split-parameters text))
          (head (string-downcase (string-trim *mime-blanks* (or (first parts) ""))))
          (plain '()) (pieces '()))
@@ -124,7 +125,7 @@ charset of its own (name*0*=utf-8''%C3%A9...) put together and decoded."
                 (value (string-trim *mime-blanks* (subseq part (1+ equals)))))
             (when (and (>= (length value) 2) (char= #\" (char value 0)) (char= #\" (char value (1- (length value)))))
               (setf value (cl-ppcre:regex-replace-all "\\\\(.)" (subseq value 1 (1- (length value))) "\\1")))
-            (multiple-value-bind (match groups) (cl-ppcre:scan-to-strings "^([^*]+)\\*(?:(\\d+))?(\\*)?$" name)
+            (multiple-value-bind (match groups) (cl-ppcre:scan-to-strings "^([^*]+)\\*(?:(\\d{1,4}))?(\\*)?$" name)
               (if match
                   (push (list (aref groups 0)
                               (if (aref groups 1) (parse-integer (aref groups 1)) 0)
@@ -145,7 +146,7 @@ charset of its own (name*0*=utf-8''%C3%A9...) put together and decoded."
         (loop for (nil index encoded value) in mine
               do (let ((value value))
                    (when (and encoded (= index 0))
-                     (let ((first (position #\' value)) )
+                     (let ((first (position #\' value)))
                        (when first
                          (let ((second (position #\' value :start (1+ first))))
                            (when second

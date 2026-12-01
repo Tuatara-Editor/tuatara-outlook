@@ -12,8 +12,9 @@
 ;;;; written as a vCard, an appointment, a task or a journal entry as
 ;;;; iCalendar. What was noted as it was read (a check that did not match, a
 ;;;; part that could not be read) is written into its mail as headers of
-;;;; their own, X-Tuatara-Reading-Note, so that it shows where the message is
-;;;; read.
+;;;; their own, X-Tuatara-Reading-Note, and into a vCard or an iCalendar
+;;;; component as X-TUATARA-READING-NOTE properties, so that it shows where
+;;;; the item is read.
 
 (in-package #:outlook)
 
@@ -335,9 +336,15 @@ says (FOLD-CONTENT-LINE) and joined."
   (with-output-to-string (out)
     (dolist (line lines) (fold-content-line line out))))
 
-(defun item-vcard (message)
+(defun item-reading-note-lines (notes)
+  "NOTES, what was noted as an item was read, as lines of a vCard or an
+iCalendar component, each an X-TUATARA-READING-NOTE property."
+  (mapcar (lambda (note) (format nil "X-TUATARA-READING-NOTE:~a" (content-text-escaped note))) notes))
+
+(defun item-vcard (message &key notes)
   "MESSAGE, a contact, as a vCard (RFC 2426, version 3.0): its names, its
-email addresses, telephone numbers, company, title and notes."
+email addresses, telephone numbers, company, title and notes, then NOTES, what
+was noted as it was read (ITEM-READING-NOTE-LINES)."
   (let* ((properties (pst-message-properties message))
          (charset (item-charset properties))
          (address-set "00062004-0000-0000-C000-000000000046"))
@@ -358,8 +365,9 @@ email addresses, telephone numbers, company, title and notes."
                       when (text id) collect (format nil "TEL;TYPE=~a:~a" kind (content-text-escaped (text id))))
                 (list (and (text #x3A16) (format nil "ORG:~a" (content-text-escaped (text #x3A16))))
                       (and (text #x3A17) (format nil "TITLE:~a" (content-text-escaped (text #x3A17))))
-                      (and (text #x1000) (format nil "NOTE:~a" (content-text-escaped (text #x1000))))
-                      "END:VCARD")))))))
+                      (and (text #x1000) (format nil "NOTE:~a" (content-text-escaped (text #x1000)))))
+                (item-reading-note-lines notes)
+                (list "END:VCARD")))))))
 
 (defun item-calendar-address (property name address)
   "The line of the iCalendar PROPERTY (ORGANIZER, ATTENDEE) for a person called
@@ -376,10 +384,11 @@ ADDRESS holds no address."
 20261006T090000Z."
   (format-time "%Y%m%dT%H%M%SZ" time :utc t))
 
-(defun item-icalendar (message nid &key record-key)
+(defun item-icalendar (message nid &key record-key notes)
   "MESSAGE, an appointment, a task or a journal entry, the node NID of its
 mailbox, as iCalendar (RFC 5545): an event, a to-do or a journal entry with
-its subject, times, place, organiser and attendees, and notes. Its UID is
+its subject, times, place, organiser and attendees, and notes, then NOTES,
+what was noted as it was read (ITEM-READING-NOTE-LINES). Its UID is
 made of NID and the mailbox's RECORD-KEY, when given, so that items of two
 mailboxes never share one; its DTSTAMP is the item's own time, or the time of
 the export when it has none."
@@ -416,22 +425,24 @@ the export when it has none."
                 (loop for recipient in (pst-message-recipients message)
                       for address = (or (item-text recipient #x39FE charset) (item-text recipient #x3003 charset))
                       collect (item-calendar-address "ATTENDEE" (item-text recipient #x3001 charset) address))
-                (list (and (text #x1000) (format nil "DESCRIPTION:~a" (content-text-escaped (text #x1000))))
-                      (format nil "END:~a" component) "END:VCALENDAR")))))))
+                (list (and (text #x1000) (format nil "DESCRIPTION:~a" (content-text-escaped (text #x1000)))))
+                (item-reading-note-lines notes)
+                (list (format nil "END:~a" component) "END:VCALENDAR")))))))
 
 ;;; The files of an item
 
 (defun item-files (message nid number notes &key record-key)
   "The files MESSAGE, the node NID of its mailbox, is written as, numbered
 NUMBER in its folder, each (NAME . OCTETS): a contact as NUMBER.vcf, an
-appointment, a task or a journal entry as NUMBER.ics, anything else as
-NUMBER.eml (ITEM-EML, NOTES among its headers) and NUMBER.msg (MSG-WRITE),
-its entry identifier and its UID made of its mailbox's RECORD-KEY, when
-given, and NID."
+appointment, a task or a journal entry as NUMBER.ics, NOTES among their
+properties, anything else as NUMBER.eml (ITEM-EML, NOTES among its headers)
+and NUMBER.msg (MSG-WRITE), its entry identifier and its UID made of its
+mailbox's RECORD-KEY, when given, and NID."
   (case (item-kind message)
-    (:contact (list (cons (format nil "~d.vcf" number) (string-octets (item-vcard message)))))
+    (:contact (list (cons (format nil "~d.vcf" number) (string-octets (item-vcard message :notes notes)))))
     ((:event :task :journal)
-     (list (cons (format nil "~d.ics" number) (string-octets (item-icalendar message nid :record-key record-key)))))
+     (list (cons (format nil "~d.ics" number)
+                 (string-octets (item-icalendar message nid :record-key record-key :notes notes)))))
     (t (list (cons (format nil "~d.eml" number) (item-eml message :notes notes))
              (cons (format nil "~d.msg" number)
                    (msg-write message :entry-id (and record-key (= 16 (length record-key))

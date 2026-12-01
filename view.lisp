@@ -51,8 +51,9 @@ saved mail (a .eml that is not binary); NIL for any other."
 
 (defun outlook-read-file (native &key own)
   "The MAIL the file at NATIVE holds, an Outlook item or a saved mail (by its
-first octets), OWN when the mailbox reader wrote it (MIME-MAIL); an error saying why when it cannot be read as one or holds
-more than *OUTLOOK-LARGEST-FILE*. Reads it whole, and works out what each
+first octets), OWN when the mailbox reader wrote it (MIME-MAIL); an error
+saying why when it cannot be read as one or holds more than
+*OUTLOOK-LARGEST-FILE*. Reads it whole, and works out what each
 attachment is (MAIL-ATTACHMENT-WORDS): call it from a thread working in the
 background."
   (let* ((octets (file-octets native :limit *outlook-largest-file*))
@@ -401,7 +402,7 @@ where you keep your files."
     (third (find-if (lambda (place) (and (<= (first place) point) (< point (second place))))
                     (buffer-local (current-buffer) 'mail-attachment-places)))))
 
-(define-command outlook-open-attachment-outside ()
+(define-command outlook-open-attachment-outside (:cursors :once)
   "Open the attachment at point in the desktop's own program for its kind,
 after asking: a copy of it only you can read, never the message, and only an
 attachment of a kind that may be opened outside Tuatara (a picture, a PDF, a
@@ -423,7 +424,7 @@ agrees; see *open-externally-kinds*). That program is not shut in the sandbox."
                            (or (mail-attachment-why attachment) "nothing to open")))
                  (t (open-externally-file (mail-attachment-copy attachment)))))))))
 
-(define-command outlook-view-file-text ()
+(define-command outlook-view-file-text (:cursors :once)
   "Show the file of the message shown as its text, the file itself: opened
 safely when the message was (one of a mailbox, an attachment), else as any
 file is opened, as text. A message attached to another has no file of its
@@ -590,7 +591,7 @@ directory for you alone in the cache directory, with the pictures it shows."
                      (buffer-local shown 'mail-pages) pages)
                (show-buffer pages))))))
 
-(define-command outlook-view-pages ()
+(define-command outlook-view-pages (:cursors :once)
   "Show the message shown as it looks, as pages: its HTML laid out as a
 screen shows it, drawn by *outlook-page-program* (WeasyPrint) shut in the
 sandbox, the pictures it holds in their places. Nothing is fetched from the

@@ -4467,3 +4467,84 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
   ;; the readers of a record carry the documentation of their slots
   (true (search "the labels journal" (documentation 'outlook::mailbox-labels-job-journal 'function)))
   (true (search "first sector" (documentation 'outlook::cfb-entry-start 'function))))
+
+(define-test (outlook parameter-part-numbers-bounded)
+  ;; a parameter numbered with very many digits is no part of a value, refused unread rather than parsed for minutes
+  (let ((start (get-internal-real-time))
+        (header (format nil "text/plain; name*~a=a; name*0=b" (make-string 400000 :initial-element #\1))))
+    (multiple-value-bind (head parameters) (outlook::mime-parameters header)
+      (is string= "text/plain" head)
+      (is string= "b" (cdr (assoc "name" parameters :test #'string=))))
+    (true (< (- (get-internal-real-time) start) internal-time-units-per-second))))
+
+(define-test (outlook unreadable-read-within-a-limit)
+  ;; a .unreadable file of a mailbox's directory is read only when short; a large one is listed without its words
+  (with-test-directory (dir)
+    (let ((short (namestring (merge-pathnames "1.unreadable" dir)))
+          (large (namestring (merge-pathnames "2.unreadable" dir))))
+      (alexandria:write-string-into-file (format nil "Message 2a could not be read: bad block~%") short)
+      (alexandria:write-string-into-file (make-string (* 1024 1024) :initial-element #\x) large)
+      (is string= "(could not be read) Message 2a could not be read: bad block"
+          (outlook::mailbox-item-subject (outlook::mailbox-item-of short "1.unreadable")))
+      (is string= "(could not be read) "
+          (outlook::mailbox-item-subject (outlook::mailbox-item-of large "2.unreadable"))))))
+
+(define-test (outlook item-reading-notes-in-cards-and-calendars)
+  ;; what was noted as a contact or an appointment was read is written into its file, as a message's is
+  (let ((notes (list "its body could not be read" (format nil "a check did not match;~%twice"))))
+    (dolist (message (list (outlook::make-pst-message
+                            :properties (list (outlook::pst-property #x001A001F "IPM.Contact")
+                                              (outlook::pst-property #x3001001F "Kea")))
+                           (outlook::make-pst-message
+                            :properties (list (outlook::pst-property #x001A001F "IPM.Appointment")
+                                              (outlook::pst-property #x0037001F "Bird count")))))
+      (let* ((files (outlook::item-files message #x2224 1 notes))
+             (text (tuatara:octets-string (cdr (first files)))))
+        (is = 1 (length files))
+        (true (search "X-TUATARA-READING-NOTE:its body could not be read" text) "~a" text)
+        (true (search "X-TUATARA-READING-NOTE:a check did not match\\;\\ntwice" text) "~a" text)))))
+
+(define-test (outlook pst-read-orphan-folders-of-one-name-apart)
+  ;; two folders of one name, neither reached from the top: their messages listed in two folders, never one
+  (with-test-directory (dir)
+    (let ((top (outlook::pst-folder-nid #x401 2))
+          (waste (outlook::pst-folder-nid #x403 2))
+          (path nil))
+      (sb-int:encapsulate 'outlook::pst-node 'pst-test-orphan-folders
+                          (lambda (function writer nid data sub &optional (parent 0))
+                            (funcall function writer nid data sub
+                                     (if (and (= 2 (logand nid #x1F)) (= parent top) (/= nid waste))
+                                         #x7FFFE2
+                                         parent))))
+      (unwind-protect
+           (setf path (tuatara:call-with-free-file
+                       (namestring dir) "orphans.pst"
+                       (lambda (fd path)
+                         (outlook::write-pst fd path "Tests" (list (cons '("North" "Inbox") (list 0))
+                                                                   (cons '("South" "Inbox") (list 1)))
+                                             :each #'pst-test-message)
+                         path)))
+        (sb-int:unencapsulate 'outlook::pst-node 'pst-test-orphan-folders))
+      (multiple-value-bind (list job) (pst-test-mailbox (merge-pathnames "out/" dir) path)
+        (let ((listed (pst-test-listed job)))
+          (is = 2 (length listed) "~s" listed)
+          (is = 2 (length (remove-duplicates (mapcar #'first listed) :test #'string=)) "~s" listed)
+          (true (every (lambda (row) (uiop:string-prefix-p "Orphans/Inbox" (first row))) listed) "~s" listed))
+        (tuatara.buffer:kill-buffer list)))))
+
+(define-test (outlook journal-append-reads-last-octet)
+  ;; a line added to a labels journal reads only its last octet, never the whole journal, and still begins a line
+  (with-test-directory (dir)
+    (let ((path (namestring (merge-pathnames "journal" dir)))
+          (read-whole 0))
+      (sb-int:encapsulate 'tuatara:file-text 'count-read
+                          (lambda (function &rest arguments) (incf read-whole) (apply function arguments)))
+      (unwind-protect
+           (progn
+             (outlook::mailbox-append-lines path (list (format nil "one~%")))
+             (alexandria:write-string-into-file "cut short" path :if-exists :append)
+             (outlook::mailbox-append-lines path (list (format nil "two~%")))
+             (outlook::mailbox-append-lines path (list (format nil "three~%"))))
+        (sb-int:unencapsulate 'tuatara:file-text 'count-read))
+      (is = 0 read-whole)
+      (is string= (format nil "one~%cut short~%two~%three~%") (alexandria:read-file-into-string path)))))

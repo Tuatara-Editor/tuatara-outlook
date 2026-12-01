@@ -7,15 +7,14 @@
 ;;;; directory, never in the mailbox nor beside it, in a file named by the
 ;;;; mailbox's SHA-256 sum: a copy of the mailbox, wherever it is, has the
 ;;;; same labels, and a mailbox changed in any way has none. Each message is
-;;;; known by its folder and its Message-ID, or where it has none by the
-;;;; SHA-256 sum of its headers as written when the mailbox was read, which
-;;;; stay the same each time it is read; the numbers its files are named by do
-;;;; not, as they follow the order of the folder and whether deleted items are
-;;;; read. Each change is a line added to the file in the
-;;;; background. A line beginning @ tells what the file is for, so that the
-;;;; label manager can show it: the mailbox's file name, where it was last
-;;;; opened, its size, its sum and when its labels last changed; the latest
-;;;; such line holds, and a file with none still reads.
+;;;; known by its folder, its Message-ID and the SHA-256 sum of its headers as
+;;;; written when the mailbox was read, which stay the same each time it is
+;;;; read; the numbers its files are named by do not, as they follow the order
+;;;; of the folder and whether deleted items are read. Each change is a line
+;;;; added to the file in the background. A line beginning @ tells what the
+;;;; file is for, so that the label manager can show it: the mailbox's file
+;;;; name, where it was last opened, its size, its sum and when its labels last
+;;;; changed; the latest such line holds, and a file with none still reads.
 
 (in-package #:outlook)
 
@@ -151,10 +150,7 @@ items are read (MAILBOX-LABELS-NAME).")
 (defun mailbox-labels-name (sum &optional (deleted *outlook-include-deleted*))
   "The name of the labels journal of the mailbox whose SHA-256 sum is SUM, as
 it is read with DELETED items or without: SUM, or SUM.with-deleted when
-deleted items are listed too, as *OUTLOOK-INCLUDE-DELETED* says unless given. The two are kept apart, as they were when readpst
-read mailboxes and numbered a folder's items in its own order, deleted ones
-among them, so that the order telling alike messages apart
-\(MAILBOX-NUMBER-IDENTITIES) changed with the setting."
+deleted items are listed too, as *OUTLOOK-INCLUDE-DELETED* says unless given."
   (if deleted (concatenate 'string sum *mailbox-with-deleted-ending*) sum))
 
 (defun mailbox-read-labels (name)
@@ -204,11 +200,17 @@ end of the labels journal named JOURNAL (MAILBOX-LABELS-NAME)."
   "Add LINES to the end of the journal at PATH in one write, a line end put
 first when its last line has none, as one cut short by a crash while it was
 written leaves it, so that the first of LINES is not joined to it. Called
-holding the journal's lock."
-  (let ((text (file-text path :missing "")))
-    (append-to-file path (format nil "~:[~;~%~]~{~a~}"
-                                 (and (plusp (length text)) (char/= #\Newline (char text (1- (length text)))))
-                                 lines))))
+holding the journal's lock. Only the journal's last octet is read."
+  (append-to-file path (format nil "~:[~;~%~]~{~a~}"
+                               (and (path-stamp path)
+                                    (call-with-file path
+                                                    (lambda (fd name size)
+                                                      (declare (ignore name))
+                                                      (let ((last (make-array 1 :element-type '(unsigned-byte 8))))
+                                                        (and (plusp size)
+                                                             (= 1 (read-fd-at fd last (1- size) :path path))
+                                                             (/= 10 (aref last 0)))))))
+                               lines)))
 
 (defun mailbox-labels-work (job)
   "Add JOB's lines to the end of the mailbox's labels journal in one write
@@ -309,7 +311,7 @@ list is drawn again only when its column of labels comes or goes."
           (mailbox-render list job :keep))
       (mailbox-refilter-labels list))))
 
-(define-command outlook-label ()
+(define-command outlook-label (:cursors :once)
   "Put labels on the messages marked in the mailbox's list
 \(\\<outlook-mailbox-mode>\\[list-mark-entry]), or with none marked on the one on the
 current line: several, apart by commas, the labels used before offered and
@@ -331,7 +333,7 @@ the messages carrying them."
                                                                                                       :from-end t)))
                      (message "~{~a~^, ~} put on ~a" labels words))))))))
 
-(define-command outlook-unlabel ()
+(define-command outlook-unlabel (:cursors :once)
   "Take labels off the messages marked in the mailbox's list, or with none
 marked off the one on the current line: several, apart by commas, chosen from
 those they carry (\\<outlook-mailbox-mode>\\[outlook-label])."
@@ -357,7 +359,7 @@ filter on the labels of a message tries it, each label's special characters
 escaped (PATTERN-REGEX)."
   (format nil "^(?:~{~a~^|~})$" (mapcar (lambda (label) (pattern-regex label nil)) labels)))
 
-(define-command outlook-filter-labels ()
+(define-command outlook-filter-labels (:cursors :once)
   "Narrow the mailbox's list to the messages carrying a label, or any of
 several, chosen apart by commas from those its messages carry
 \(\\<outlook-mailbox-mode>\\[outlook-label]); with \\[universal-argument], to those

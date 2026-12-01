@@ -230,8 +230,8 @@ it already, which is then read as it is."
 was read, is: a message (a name with no ending, or .eml) read for its date,
 sender, subject and attachments counted, and known by its identity
 \(MAILBOX-MESSAGE-IDENTITY); one that could not be read (.unreadable) by
-why; any other as it is named. A message larger than *OUTLOOK-LARGEST-FILE*
-is read for its headers alone. MSG is the same message as an Outlook item,
+why, when that is short; any other as it is named. A message larger than
+*OUTLOOK-LARGEST-FILE* is read for its headers alone. MSG is the same message as an Outlook item,
 or NIL. With TEXT-PATH, a message's text for a search of the list
 \(MAILBOX-SEARCH-TEXT) is written there, and its fields
 \(MAILBOX-MESSAGE-FIELDS) beside it, TEXT-PATH.fields, new files for you
@@ -240,7 +240,7 @@ table FIELD-NAMES."
   (let ((type (native-file-type name)))
     (cond
       ((string-equal type "unreadable")
-       (let ((why (or (ignore-errors (file-text path)) "")))
+       (let ((why (or (ignore-errors (file-text path :limit 4096 :too-large (constantly ""))) "")))
          (make-mailbox-item :path path :subject (format nil "(could not be read) ~a"
                                                         (one-line (string-trim '(#\Newline) why))))))
       ((not (or (null type) (string-equal type "eml")))
@@ -372,8 +372,8 @@ written, then the per cent listed."
 (defun mailbox-cache-key (sum)
   "What finds the messages written of the mailbox whose SHA-256 sum is SUM in
 the cache (FIND-CACHE-ENTRY): the sum, the options it is read with
-\(*OUTLOOK-INCLUDE-DELETED*) and the word reader, so that an entry written
-by readpst, which read mailboxes before, is not taken for it."
+\(*OUTLOOK-INCLUDE-DELETED*) and the word reader, which tells it from an
+entry of another reader."
   (format nil "~a~:[~; deleted~] reader" sum *outlook-include-deleted*))
 
 (defun mailbox-listed-origin (facts)
@@ -869,7 +869,7 @@ buffer. Returns the buffer, or NIL for a file of another kind."
       (file-view-show native (remove-if-not #'live-buffer-p *mailboxes*) (lambda (b) (buffer-local b 'mailbox-path))
                       (lambda () (mailbox-buffer native)) show))))
 
-(define-command outlook-back-to-directory ()
+(define-command outlook-back-to-directory (:cursors :once)
   "Close the list of the mailbox, after asking, and list its directory with rimu,
 point on the mailbox: the messages written of it stay in the cache, as
 when it is closed any other way, until unused for *CACHE-KEEP*."
@@ -1213,7 +1213,7 @@ TYPE, \"eml\" or \"msg\" (MAILBOX-EXPORT-WORK, in the background)."
                               :name "tuatara mailbox export")
             (message "Copying ~a out into ~a as .~a..." words directory type)))))))
 
-(define-command outlook-export-eml ()
+(define-command outlook-export-eml (:cursors :once)
   "Copy the messages marked in the mailbox's list
 \(\\<outlook-mailbox-mode>\\[list-mark-entry]), or with none marked the one on the
 current line, out into a directory asked for, as saved mail (.eml). A directory
@@ -1223,14 +1223,14 @@ overwritten. They are copied in the background, as they were written; the
 mailbox itself is not touched. A contact or an appointment is copied as it is."
   (mailbox-export-as "eml"))
 
-(define-command outlook-export-msg ()
+(define-command outlook-export-msg (:cursors :once)
   "Copy the messages marked in the mailbox's list
 \(\\<outlook-mailbox-mode>\\[list-mark-entry]), or with none marked the one on the
 current line, out into a directory asked for, as Outlook items (.msg), as
 \\[outlook-export-eml] copies them as saved mail."
   (mailbox-export-as "msg"))
 
-(define-command outlook-export-mbox ()
+(define-command outlook-export-mbox (:cursors :once)
   "Collect the messages marked in the mailbox's list
 \(\\<outlook-mailbox-mode>\\[list-mark-entry]), or with none marked the one on the
 current line, into one mbox file asked for, the format most mail programs
@@ -1263,7 +1263,7 @@ the path of the folder below the top folder it was written in."
           for those = (remove-if-not (lambda (item) (gethash item chosen)) listed)
           when those collect (cons (rest (uiop:split-string folder :separator "/")) those))))
 
-(define-command outlook-export-pst ()
+(define-command outlook-export-pst (:cursors :once)
   "Write the messages marked in the mailbox's list
 \(\\<outlook-mailbox-mode>\\[list-mark-entry]), or with none marked the one on the
 current line, into a new Outlook mailbox (.pst) asked for, in the folders

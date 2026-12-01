@@ -279,7 +279,7 @@ each label, their marks kept. A job under way is said in the heading."
      :point (if (eq point :first) first-line point)
      :refill (lambda (list) (mailbox-labels-render list :keep)))))
 
-(define-command outlook-label-manager ()
+(define-command outlook-label-manager (:cursors :once)
   "List the labels kept for mailboxes (\\[outlook-label]), a section for each
 mailbox with the labels on its messages, to rename, delete, forget, copy out
 and read back; the heading says where they are kept and how much room they
@@ -402,7 +402,7 @@ otherwise say why not."
           (other (visit-path path :show #'display-buffer))
           (t (visit-path path)))))
 
-(define-command outlook-label-open ()
+(define-command outlook-label-open (:cursors :once)
   "Open the mailbox of the section the current line is in, as it was last
 opened, when its file is there; otherwise say why not."
   (let ((journal (mailbox-labels-line)))
@@ -413,7 +413,7 @@ opened, when its file is there; otherwise say why not."
   (declare (ignore list))
   (mailbox-label-open (first entry) :other other))
 
-(define-command outlook-label-rename ()
+(define-command outlook-label-rename (:cursors :once)
   "Rename the label on the current line, or each label marked, asking for the
 new name of each: on every message of its mailbox that carries it. A message
 that has the new name already only loses the old. The labels of other
@@ -472,7 +472,7 @@ Returns true when the journal is gone."
   (let ((path (path-join (mailbox-label-directory) journal)))
     (call-with-state-lock path (lambda () (remove-file path) t) :wait 5)))
 
-(define-command outlook-labels-forget ()
+(define-command outlook-labels-forget (:cursors :once)
   "Forget every label of the mailbox the current line is in, after saying how
 many labels and messages that is: its journal is deleted, and the mailbox
 starts without labels the next time it is opened. Labels of it put on but not
@@ -543,7 +543,7 @@ directory, so it is called in the background."
                                               (write-octets fd text :path written)
                                               written))))))))
 
-(define-command outlook-labels-export ()
+(define-command outlook-labels-export (:cursors :once)
   "Write the labels of the mailbox the current line is in into a file, in the
 directory and under the name asked for (the mailbox's name and .labels at
 first): a plain text file holding the mailbox's SHA-256 sum, its file's name
@@ -608,7 +608,7 @@ it is called in the background."
                    (format nil "~:d label~:p added~@[ to ~a~]" count (and (plusp (length name)) name))
                    "The labels are being changed by another session"))))))
 
-(define-command outlook-labels-import ()
+(define-command outlook-labels-import (:cursors :once)
   "Read a file of a mailbox's labels, written by
 \\<outlook-label-manager-mode>\\[outlook-labels-export], and add them to the
 mailbox whose SHA-256 sum it holds: those it has already stay, and none is
