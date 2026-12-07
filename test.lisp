@@ -253,6 +253,14 @@ attached item nested INNER-DEPTH deep."
     (write-sequence octets out))
   (namestring path))
 
+(defun pst-test-head (rest)
+  "The octets of a made-up Outlook data file: its mark, four octets of zero
+where its checksum stands, \"SM\" and the text REST."
+  (concatenate '(vector (unsigned-byte 8))
+               (sb-ext:string-to-octets "!BDN" :external-format :latin-1)
+               (make-array 4 :element-type '(unsigned-byte 8) :initial-element 0)
+               (sb-ext:string-to-octets (concatenate 'string "SM" rest) :external-format :latin-1)))
+
 (defun mail-test-text (mail)
   "MAIL as its buffer shows it."
   (values (tuatara.defaults::pieces-text (outlook::mail-pieces mail))))
@@ -325,6 +333,16 @@ that a test reaches a line of a list however many lines stand above it."
     (is equal '(97 #xFFFD 98) (codes "{\\rtf1\\ansi a\\u-8704?b}"))
     (is equal '(97 #xFFFD) (codes "{\\rtf1\\ansi a\\u-10179?}"))
     (is equal '(97 #x7961 98) (codes "{\\rtf1\\ansi a\\u-99999?b}")))
+  ;; a \uN in a group left out, or one whose group ends before its stand-in: the text after it whole
+  (dolist (rtf '("{\\rtf1 {\\fonttbl{\\f0 Caf\\u233?;}}Hello}"
+                 "{\\rtf1 {\\*\\generator Caf\\u233?;}Hello}"))
+    (is string= "Hello" (outlook::rtf-text (tuatara.text:string-octets rtf)) "~a" rtf))
+  (is string= "—Hello" (outlook::rtf-text (tuatara.text:string-octets "{\\rtf1 {\\b \\u8212}Hello}")))
+  (is string= "Hello"
+      (string-trim '(#\Newline #\Space)
+                   (outlook::rtf-text (tuatara.text:string-octets
+                                       (concatenate 'string "{\\rtf1\\fromhtml1 {\\*\\htmltag64 <p>}"
+                                                    "\\htmlrtf {\\u8212?}\\htmlrtf0 Hello{\\*\\htmltag72 </p>}}")))))
   ;; RTF that keeps HTML gives it back; RTF of its own has none; plain text alone has none
   (multiple-value-bind (text html)
       (outlook::rtf-text (tuatara.text:string-octets "{\\rtf1\\ansi\\fromhtml1 {\\*\\htmltag64 <p style=\"color:red\">}Kea{\\*\\htmltag72 </p>}\\htmlrtf {\\par}\\htmlrtf0 }"))
@@ -677,6 +695,8 @@ message shown."
     (flet ((head-at (html) (search "<table" (outlook::mail-page-with-headers html mail))))
       (is = 20 (head-at "<html><body class=a><p>x</p></body></html>"))
       (is = 19 (head-at "<html><head></head><p>x</p></html>"))
+      ;; after the body's tag, not the end of the head before it
+      (is = 49 (head-at "<html><head><title>t</title></head><body class=a><p>x</p></body></html>"))
       (is = 21 (head-at "<!DOCTYPE html><html><p>x</p></html>"))
       (is = 0 (head-at "<p>x</p>")))
     (let ((head (outlook::mail-page-head mail)))
@@ -864,7 +884,7 @@ SUBJECT the item's, ATTACHMENTS how many."
   (with-test-directory (dir)
     (let* ((out (merge-pathnames "out/" dir))
            (pst (write-test-octets (merge-pathnames "archive.pst" dir)
-                                   (sb-ext:string-to-octets "!BDN    SM" :external-format :latin-1)))
+                                   (pst-test-head "")))
            (buffer (tuatara.buffer:make-buffer (tuatara.buffer:unique-buffer-name "archive.pst (mailbox)")))
              (job (outlook::make-mailbox-job buffer pst (namestring out))))
       (put-test-file (merge-pathnames "Outlook Data File/Inbox/1.eml" out)
@@ -928,7 +948,7 @@ message written for each instead."
   ;; leaves what was written in the cache
   (with-test-directory (dir)
     (let* ((pst (write-test-octets (merge-pathnames "archive.pst" dir)
-                                   (sb-ext:string-to-octets "!BDN    SM kept" :external-format :latin-1)))
+                                   (pst-test-head "kept")))
            (entry (kept-mailbox-entry pst)))
       (with-reader-watched (calls)
         (let* ((buffer (tuatara.buffer:make-buffer (tuatara.buffer:unique-buffer-name "archive.pst (mailbox)")))
@@ -964,7 +984,7 @@ message written for each instead."
   (let* ((name "/ssh:box:/cases/archive.pst")
          (entry (tuatara:make-cache-entry "remote" name name))
          (copy (namestring (merge-pathnames "archive.pst" entry))))
-    (write-test-octets copy (sb-ext:string-to-octets "!BDN    SM remote" :external-format :latin-1))
+    (write-test-octets copy (pst-test-head "remote"))
     (tuatara:note-cache-entry entry
                               :facts (tuatara.defaults::remote-copy-facts '(:size 17 :mtime 1795000000) copy :all))
     (is string= name (tuatara:remote-copy-origin copy))
@@ -1002,9 +1022,9 @@ message written for each instead."
   (false (member 'outlook::mail-visit tuatara.defaults::*sandboxed-file-views*) "saved mail is parsed in Lisp")
   (with-test-directory (dir)
     (let* ((path (write-test-octets (merge-pathnames "archive.pst" dir)
-                                    (sb-ext:string-to-octets "!BDN    SM judged" :external-format :latin-1)))
+                                    (pst-test-head "judged")))
            (other (write-test-octets (merge-pathnames "other.pst" dir)
-                                     (sb-ext:string-to-octets "!BDN    SM put in" :external-format :latin-1)))
+                                     (pst-test-head "put in")))
            (stamp (tuatara.io:path-stamp path)))
       ;; the stamp the visit judged kept on the job reading it
       (let ((started '()))
@@ -1121,7 +1141,7 @@ and the job."
   (let* ((out (merge-pathnames "out/" dir))
          (texts (merge-pathnames "text/" dir))
          (pst (write-test-octets (merge-pathnames "archive.pst" dir)
-                                 (sb-ext:string-to-octets "!BDN    SM" :external-format :latin-1)))
+                                 (pst-test-head "")))
          (buffer (tuatara.buffer:make-buffer (tuatara.buffer:unique-buffer-name "archive.pst (mailbox)")))
          (job (outlook::make-mailbox-job buffer pst (namestring out) (namestring texts))))
     (loop for (name . text) in files
@@ -1870,7 +1890,7 @@ picture; and a message of neither."
   (with-test-directory (dir)
     (let* ((out (merge-pathnames "out/" dir))
            (pst (write-test-octets (merge-pathnames "archive.pst" dir)
-                                   (sb-ext:string-to-octets "!BDN    SM" :external-format :latin-1)))
+                                   (pst-test-head "")))
            (list (tuatara.buffer:make-buffer (tuatara.buffer:unique-buffer-name "archive.pst (mailbox)")))
            (job (outlook::make-mailbox-job list pst (namestring out)))
            (sent (encode-universal-time 0 0 9 6 10 2026 0)))
@@ -2154,7 +2174,7 @@ picture; and a message of neither."
   (with-test-directory (dir)
     (let* ((out (merge-pathnames "out/" dir))
            (pst (write-test-octets (merge-pathnames "archive.pst" dir)
-                                   (sb-ext:string-to-octets "!BDN    SM" :external-format :latin-1)))
+                                   (pst-test-head "")))
            (buffer (tuatara.buffer:make-buffer (tuatara.buffer:unique-buffer-name "archive.pst (mailbox)")))
            (job (outlook::make-mailbox-job buffer pst (namestring out))))
       (dolist (n '(1 2 3))
@@ -3437,7 +3457,7 @@ the thread then ended."
       (true (probe-file (merge-pathnames "Tests/Inbox/2.unreadable" out)))
       (true (probe-file (merge-pathnames "Tests/Inbox/3.eml" out))))
     (let ((pst (write-test-octets (merge-pathnames "archive.pst" dir)
-                                  (sb-ext:string-to-octets "!BDN    SM stops" :external-format :latin-1))))
+                                  (pst-test-head "stops"))))
       (sb-int:encapsulate 'tuatara:sandbox-call 'failing
                           (lambda (function name inputs directory &rest keys)
                             (declare (ignore function name inputs keys))
@@ -4365,6 +4385,15 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
       (is = 1 calls)
       (is = 65536 (hash-table-count table))
       (is string= "kea" (cdr (gethash #x8000 table))))))
+
+(define-test (outlook named-property-strings-overlapping-refused)
+  ;; strings named at every fourth octet, each read as 8,192 octets long: more text than the stream holds is
+  ;; refused as unreadable, not decoded string after string
+  (let ((strings (outlook::pst-join (loop repeat 16384 collect (outlook::pst-number #x2000 4))))
+        (entries (outlook::pst-join (loop for k from 0 below 20000
+                                          collect (outlook::pst-name-entry (* 4 k) 1 k :string t)))))
+    (true (handler-case (progn (outlook::pst-name-table nil entries strings) nil)
+            (outlook::pst-unreadable () t)))))
 
 (define-test (outlook mailbox-problems-kept-to-their-number)
   ;; 150 problems: 100 kept in words, all counted, no more than 100 remembered

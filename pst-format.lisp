@@ -13,6 +13,17 @@
 
 (in-package #:outlook)
 
+;;; Failures
+
+(define-condition pst-unreadable (error)
+  ((reason :initarg :reason :reader pst-unreadable-reason))
+  (:report (lambda (condition stream) (write-string (pst-unreadable-reason condition) stream)))
+  (:documentation "Part of a mailbox that cannot be read: REASON says why, in words."))
+
+(defun pst-fail (format &rest arguments)
+  "Signal a PST-UNREADABLE whose reason is FORMAT with ARGUMENTS."
+  (error 'pst-unreadable :reason (apply #'format nil format arguments)))
+
 ;;; Octets
 
 (deftype pst-octets () '(simple-array (unsigned-byte 8) (*)))
@@ -279,9 +290,11 @@ from #x8000 to (GUID . NAME), GUID the 16 octets of its property set and
 NAME a whole number or a string. An entry naming a set or a string the
 streams do not hold is left out, and so is one whose number an entry before
 it took. The first 65,536 entries are read, as many as there are numbers;
-each string is read once, however many entries name it."
+each string is read once, however many entries name it. A PST-UNREADABLE
+when the strings named come to more octets than STRINGS holds, as they
+only can when they overlap."
   (let ((table (make-hash-table)) (texts (make-hash-table)) (guids (or guids (pst-octets 0)))
-        (entries (or entries (pst-octets 0))) (strings (or strings (pst-octets 0))))
+        (entries (or entries (pst-octets 0))) (strings (or strings (pst-octets 0))) (decoded 0))
     (flet ((text-at (number)
              (multiple-value-bind (text known) (gethash number texts)
                (if known
@@ -289,7 +302,11 @@ each string is read once, however many entries name it."
                    (setf (gethash number texts)
                          (let ((size (and (<= (+ number 4) (length strings)) (octets-integer strings number 4))))
                            (and size (<= (+ number 4 size) (length strings))
-                                (utf-16-text strings :start (+ number 4) :end (+ number 4 size) :whole t))))))))
+                                (progn
+                                  (when (> (incf decoded size) (length strings))
+                                    (pst-fail "the strings it names come to more than its ~d octets of strings"
+                                              (length strings)))
+                                  (utf-16-text strings :start (+ number 4) :end (+ number 4 size) :whole t)))))))))
       (loop for at from 0 to (- (length entries) 8) by 8
             repeat 65536
             do (let* ((number (octets-integer entries at 4))

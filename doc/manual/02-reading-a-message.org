@@ -61,8 +61,8 @@ as on a screen, with its colours, tables and fonts and the pictures it carries
 in their places. Above it are its headers (from, to, subject, dates,
 attachments) as a mail program prints them, and its internet headers, whole as
 they came, are on a page of their own after it. The pages are shown in
-Tuatara's PDF view, with
-its keys (zoom, search, the text).
+Tuatara's PDF view, with its keys for zoom and search; ~T~ there comes back to
+the message.
 
 The HTML comes from the message itself: the HTML part of a saved mail, an
 Outlook item's HTML, or the HTML its rich text keeps. A message of plain text

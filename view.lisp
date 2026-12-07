@@ -521,7 +521,8 @@ its body, after its <body> tag, else after its <head>, else at its start,
 after its doctype and <html> tag; and its internet headers (MAIL-PAGE-FOOT)
 at the end of its body, before its last </body> tag, else its last </html>
 tag, else at its end."
-  (let ((start (or (nth-value 1 (cl-ppcre:scan "(?i)<body\\b[^>]*>|</head\\s*>" html))
+  (let ((start (or (nth-value 1 (cl-ppcre:scan "(?i)<body\\b[^>]*>" html))
+                   (nth-value 1 (cl-ppcre:scan "(?i)</head\\s*>" html))
                    (nth-value 1 (cl-ppcre:scan "(?i)^\\s*(?:<!doctype[^>]*>\\s*)?(?:<html\\b[^>]*>)?" html))))
         (end (flet ((last-at (regex) (let ((all (cl-ppcre:all-matches regex html))) (and all (first (last all 2))))))
                (or (last-at "(?i)</body\\s*>") (last-at "(?i)</html\\s*>") (length html)))))

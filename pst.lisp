@@ -777,6 +777,13 @@ attachments', an attached message's counted alike."
        (reduce #'+ (pst-message-recipients message) :key #'size)
        (reduce #'+ (pst-message-attachments message) :key #'size))))
 
+(defun pst-random-octets (count)
+  "COUNT random octets, for a key no other mailbox has: drawn from
+*RANDOM-STATE*, which WRITE-PST seeds afresh from the system for each
+mailbox it writes."
+  (let ((octets (pst-octets count)))
+    (dotimes (i count octets) (setf (aref octets i) (random 256)))))
+
 (defun pst-message-node (writer message)
   "Write MESSAGE as a message's node ([MS-PST] 2.4.5): its properties, with
 those every message has added where it lacks them (2.4.5.1.1), a property
@@ -801,8 +808,7 @@ tree, its size, and its properties as written."
                                     (pst-property #x0E1B000B (and attachments t))))
                       (list (cons #x001A001F "IPM.Note") (cons #x0E170003 0) (cons #x0E060040 time)
                             (cons #x30070040 time) (cons #x30080040 time)
-                            (cons #x300B0102 (let ((key (pst-octets 16)))
-                                               (dotimes (i 16 key) (setf (aref key i) (random 256)))))))))
+                            (cons #x300B0102 (pst-random-octets 16))))))
     (let ((recipients (mapcar (lambda (properties)
                                 (pst-with-defaults properties
                                                    (list (cons #x0C150003 1) (cons #x0FFE0003 6) (cons #x39000003 0))))
@@ -965,7 +971,7 @@ numbering 32,768 names at most (PST-RENAMED)."
   (let* ((writer (make-pst-writer fd path :encoding encoding :format format))
          (*pst-names-left-out* 0)
          (*random-state* (make-random-state t))
-         (record-key (let ((key (pst-octets 16))) (dotimes (i 16 key) (setf (aref key i) (random 256)))))
+         (record-key (pst-random-octets 16))
          (top (make-pst-folder "Top of Personal Folders" #x401))
          (root (make-pst-folder "" 9)))
     (setf (pst-folder-children top) (list (make-pst-folder "Deleted Items" #x403 :class "IPF.Note"))

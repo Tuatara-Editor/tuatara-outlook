@@ -262,7 +262,7 @@ mini stream, the rest in sectors of 512 octets of their own (MS-CFB, version
                  start))
              (entry (name type)
                (let ((entry (list :name name :type type :left #xFFFFFFFF :right #xFFFFFFFF :child #xFFFFFFFF
-                                  :color 1 :start 0 :size 0)))
+                                  :colour 1 :start 0 :size 0)))
                  (vector-push-extend entry entries)
                  (values entry (1- (fill-pointer entries)))))
              (tree (indices depth)
@@ -308,7 +308,7 @@ mini stream, the rest in sectors of 512 octets of their own (MS-CFB, version
                    (unless full
                      (dolist (i sorted)
                        (when (= deepest (getf (aref entries i) :depth))
-                         (setf (getf (aref entries i) :color) 0))))
+                         (setf (getf (aref entries i) :colour) 0))))
                    (or top #xFFFFFFFF)))))
       (entry "Root Entry" 5)
       (setf (getf (aref entries 0) :child) (add root))
@@ -334,7 +334,7 @@ mini stream, the rest in sectors of 512 octets of their own (MS-CFB, version
                            do (put (+ at (* 2 k)) (min #xFFFF (char-code c)) 2))
                      (put (+ at 64) (* 2 (1+ (min 31 (length name)))) 2)
                      (setf (aref directory (+ at 66)) (getf entry :type)
-                           (aref directory (+ at 67)) (getf entry :color))
+                           (aref directory (+ at 67)) (getf entry :colour))
                      (put (+ at 68) (getf entry :left) 4)
                      (put (+ at 72) (getf entry :right) 4)
                      (put (+ at 76) (getf entry :child) 4)
@@ -512,7 +512,8 @@ itself as a second value."
                     (flush)
                     (cond ((plusp deeper) (decf deeper))
                           (stack (destructuring-bind (s h u) (pop stack) (setf skip s html-skip h uc u)) (decf depth)))
-                    (setf star nil)
+                    ;; the characters standing in for a \u end with its group
+                    (setf star nil to-skip 0)
                     (incf i))
                    ((= c 92)                                               ; a backslash
                     (incf i)
@@ -562,10 +563,10 @@ itself as a second value."
                         ((= next 95) (flush) (when (text-p) (emit "-")) (incf i))
                         ((= next 45) (incf i))
                         (t (flush)                                    ; \\ \{ \} and the rest, the character itself
-                           (when (and (text-p) (not (consumed-by-u))) (emit (string (code-char next))))
+                           (when (and (not (consumed-by-u)) (text-p)) (emit (string (code-char next))))
                            (incf i)))))
                    ((member c '(10 13)) (incf i))
-                   (t (when (and (text-p) (not (consumed-by-u)))
+                   (t (when (and (not (consumed-by-u)) (text-p))
                         (vector-push-extend c pending))
                       (incf i)))))
       (flush)

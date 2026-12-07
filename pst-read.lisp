@@ -27,15 +27,6 @@
 
 ;;; Failures and notes
 
-(define-condition pst-unreadable (error)
-  ((reason :initarg :reason :reader pst-unreadable-reason))
-  (:report (lambda (condition stream) (write-string (pst-unreadable-reason condition) stream)))
-  (:documentation "Part of a mailbox that cannot be read: REASON says why, in words."))
-
-(defun pst-fail (format &rest arguments)
-  "Signal a PST-UNREADABLE whose reason is FORMAT with ARGUMENTS."
-  (error 'pst-unreadable :reason (apply #'format nil format arguments)))
-
 (defvar *pst-notes* nil
   "While a message is read, a list in a cons of what was noted of it that did
 not stop it being read (a check that did not match, a value left out), the
@@ -244,8 +235,8 @@ PST-UNREADABLE."
 
 (defun pst-sorted-columns (columns)
   "COLUMNS, a list of vectors of the same length, the first the keys, as
-simple vectors sorted by the keys, an entry whose key an earlier one has
-left out; returns them as a list and, as a second value, how many were left
+simple vectors sorted by the keys, an entry left out when an earlier one has
+its key; returns them as a list and, as a second value, how many were left
 out."
   (let* ((keys (first columns))
          (count (length keys))
