@@ -454,29 +454,37 @@ quoted-printable stands for counted as they are found."
           (t (- end start)))))
 
 (defun mail-attachment-contents (attachment)
-  "The octets ATTACHMENT holds, decoded from its part of the message the
-first time they are asked for; NIL for a message or an attachment not read."
+  "The octets ATTACHMENT holds: decoded from its part of the message the
+first time they are asked for, or read from where the mailbox's reader wrote
+them each time (MAIL-DATA-PIECE), no more than *OUTLOOK-LARGEST-FILE*; NIL
+for a message or an attachment not read."
   (or (mail-attachment-octets attachment)
-      (let ((part (mail-attachment-part attachment)))
-        (and part (setf (mail-attachment-octets attachment) (mime-part-content part))))))
+      (let ((part (mail-attachment-part attachment)) (place (mail-attachment-place attachment)))
+        (cond (part (setf (mail-attachment-octets attachment) (mime-part-content part)))
+              (place (mail-data-piece place :limit *outlook-largest-file*))))))
 
 (defun mail-attachment-has-contents-p (attachment)
-  "True when ATTACHMENT holds octets, decoded or still in its message."
-  (or (mail-attachment-octets attachment) (mail-attachment-part attachment)))
+  "True when ATTACHMENT holds octets: decoded, still in its message, or where
+the mailbox's reader wrote them."
+  (or (mail-attachment-octets attachment) (mail-attachment-part attachment) (mail-attachment-place attachment)))
 
 (defun mail-attachment-size (attachment)
   "How many octets ATTACHMENT holds (MAIL-ATTACHMENT-CONTENTS), told without
-decoding them where it can be."
-  (let ((octets (mail-attachment-octets attachment)) (part (mail-attachment-part attachment)))
+decoding or reading them where it can be."
+  (let ((octets (mail-attachment-octets attachment)) (part (mail-attachment-part attachment))
+        (place (mail-attachment-place attachment)))
     (cond (octets (length octets))
           (part (mime-part-content-size part))
+          (place (third place))
           (t 0))))
 
 (defun mail-attachment-head (attachment count)
   "The first COUNT octets of ATTACHMENT's contents, or all when it holds
-fewer, decoding no more of them than that takes."
-  (let ((octets (mail-attachment-octets attachment)) (part (mail-attachment-part attachment)))
+fewer, decoding or reading no more of them than that takes."
+  (let ((octets (mail-attachment-octets attachment)) (part (mail-attachment-part attachment))
+        (place (mail-attachment-place attachment)))
     (cond (octets (subseq octets 0 (min count (length octets))))
+          (place (mail-data-piece place :most count))
           ;; base64 takes four letters for three octets, quoted-printable up to three for one, and the lines of
           ;; either end in a few more
           (part (let ((head (mime-part-content part :most (* 4 count))))

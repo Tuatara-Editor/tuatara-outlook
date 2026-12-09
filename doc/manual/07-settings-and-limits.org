@@ -51,6 +51,20 @@ These are not settings:
   =*outlook-nesting-limit*=;
 - a message or a part has its first 10,000 headers read, or its first megabyte
   of them; the rest is read as its text, and the message says so;
+- what the reader wrote beside a message for the editor is read with its
+  index no larger than 4 MB and of no more than 50,000 values, what the
+  message says of itself and its attachments no larger than 16 MB, at most
+  20,000 attachments, details and notes in all, and no message nested deeper
+  than =*outlook-nesting-limit*=; anything else is refused and the message
+  listed as not read. A sender, a subject, a detail or an attachment's name is
+  kept to 4,096 characters, on one line; a Message-ID to 998 characters, and
+  at most 100 earlier messages named by one message; a list offers its
+  filters the first 10,000 names of fields its messages have, in 1 MB, and
+  says so when there were more;
+- a message opened reads no more of its text and internet headers, with
+  those of the messages attached to it, than an eighth of
+  =*outlook-largest-file*=; a preview, and an earlier message read for its
+  attachments, no more than 64 KB. What is left out is said in the message;
 - folders more than 64 deep are listed under =Orphans=;
 - a folder whose path would pass 1,024 octets has its name cut.
 

@@ -892,10 +892,13 @@ cut to fit (PST-LISTED-FOLDERS): the list shows it in place of the path.")
 
 (defun pst-written-name-p (key)
   "True when KEY, a name in lower case, is one the reader writes a file by
-beside the folders of a folder: *MAILBOX-PATH-FILE*, or a message's file, a
-number with .eml, .msg, .unreadable, .vcf or .ics after it."
+beside the folders of a folder: *MAILBOX-PATH-FILE*, a message's file, a
+number with .eml, .msg, .unreadable, .vcf or .ics after it, or one written
+beside a message for the editor, a full stop and a digit first
+\(MAILBOX-WRITE-MESSAGE-DATA)."
   (let ((dot (position #\. key)))
     (or (string= key *mailbox-path-file*)
+        (and (> (length key) 1) (char= #\. (char key 0)) (digit-char-p (char key 1)))
         (and dot (plusp dot) (every #'digit-char-p (subseq key 0 dot))
              (member (subseq key (1+ dot)) '("eml" "msg" "unreadable" "vcf" "ics") :test #'string=)))))
 

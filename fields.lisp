@@ -1,7 +1,7 @@
 ;;;; fields.lisp --- The fields of a mailbox's messages: their headers and what Outlook says of them, filtered alone.
 ;;;; Copyright (C) 2026 Michael A Jones.  GPL-3.0-or-later; see LICENSE.
 ;;;;
-;;;; As each message of a mailbox is read for the list, its fields are written
+;;;; As each message of a mailbox is read, shut in, its fields are written
 ;;;; beside the text a search looks through: every header, each on a line of
 ;;;; its own as often as the message has it (Received many times), the names
 ;;;; of its attachments, and what the Outlook item written of it says of
@@ -39,9 +39,11 @@ name of an attachment, a label of yours, or what the Outlook item says."
   "The fields of the message PART (MIME-READ), each (NAME . VALUE), NAME in
 lower case: each of its headers whose name may be one (MAILBOX-HEADER-NAME-P),
 as often as it has it, encoded words decoded, on one line; attachment name
-and the name of each attachment; and what the Outlook item at MSG, the same
-message written as an Outlook item, says of itself, outlook and a space before each
-property's name (MSG-FIELDS), when MSG is given and can be read."
+and the name of each attachment; and what MSG, the octets of the same message
+written as an Outlook item, says of itself, outlook and a space before each
+property's name (MSG-FIELDS), when MSG is given, no larger than
+*OUTLOOK-LARGEST-FILE*, and can be read. The mailbox's reader works them
+out, shut in (MAILBOX-WRITE-MESSAGE-DATA)."
   (append (loop for (name . value) in (mime-part-headers part)
                 when (mailbox-header-name-p name)
                   collect (cons name (one-line (mime-decode-words value))))
@@ -51,13 +53,9 @@ property's name (MSG-FIELDS), when MSG is given and can be read."
                     for name = (mime-part-name leaf)
                     when (and name (mime-attachment-p leaf body))
                       collect (cons "attachment name" (one-line name)))))
-          (and msg
-               (handler-case
-                   (call-with-file msg (lambda (fd file size)
-                                         (and (<= size *outlook-largest-file*)
-                                              (loop with octets = (read-fd-octets fd :path file :size-hint (1+ size))
-                                                    for (name . value) in (msg-fields octets)
-                                                    collect (cons (format nil "outlook ~a" name) value)))))
+          (and msg (<= (length msg) *outlook-largest-file*)
+               (handler-case (loop for (name . value) in (msg-fields msg)
+                                   collect (cons (format nil "outlook ~a" name) value))
                  (error () nil)))))
 
 (defun mailbox-fields-text (fields)
@@ -83,13 +81,9 @@ message's fields (MAILBOX-FIELDS-TEXT), each on a line; NIL when it has none."
   "The values the field FIELD of ITEM, a message of a mailbox's list, has,
 each on a line, as written for it (MAILBOX-ITEM-OF); NIL when it has none,
 or when they cannot be read."
-  (let ((file (and (mailbox-item-p item) (mailbox-item-fields-file item))))
-    (and file
-         (let ((text (handler-case
-                         (call-with-file file (lambda (fd file size)
-                                                (octets-string (read-fd-octets fd :path file :size-hint (1+ size)))))
-                       (file-system-error () nil))))
-           (and text (mailbox-field-values text field))))))
+  (let* ((place (and (mailbox-item-p item) (mailbox-item-fields-place item)))
+         (text (and place (mailbox-written-text place))))
+    (and text (mailbox-field-values text field))))
 
 (defun mailbox-field-names (found)
   "The fields a filter offers, each (NAME . WORDS) (MAILBOX-FIELD-WORDS), FOUND

@@ -388,10 +388,25 @@ its sum when it has none noted."
     (or (let ((name (first (mailbox-label-set-meta set)))) (and name (plusp (length name)) name))
         (subseq sum 0 (min 8 (length sum))))))
 
+(defun mailbox-label-read-path (sum)
+  "Where the mailbox whose SHA-256 sum is SUM was last read from, a path, when
+the package read it and keeps what it wrote of it in the cache, all of it,
+under the options it may be read with (MAILBOX-CACHE-KEY): the record is
+found by the sum, and names the path the editor last summed it at
+\(MAILBOX-WORK); else NIL."
+  (some (lambda (deleted)
+          (let ((*outlook-include-deleted* deleted))
+            (mailbox-listed-origin (or (nth-value 1 (find-cache-entry "mailbox" (mailbox-cache-key sum))) ""))))
+        '(t nil)))
+
 (defun mailbox-label-open (journal &key other)
   "Open the mailbox whose labels are kept in the journal named JOURNAL, as it
-was last opened, when its file is there, in another window with OTHER;
-otherwise say why not."
+was last opened, when its file is there, in another window with OTHER, as
+any file is visited (VISIT-PATH), so that Tuatara's rules for files from
+outside and evidence hold, a mailbox being listed, read shut in: only a path
+the journal names that is where the package last read that very mailbox
+from, found in its cache by its sum (MAILBOX-LABEL-READ-PATH); otherwise say
+why not."
   (let* ((set (mailbox-label-set-named journal))
          (path (and set (second (mailbox-label-set-meta set)))))
     (cond ((null set) (message "~a" (mailbox-labels-gone-words)))
@@ -399,6 +414,9 @@ otherwise say why not."
            (message "Where ~a was opened is not known: open it from its directory" (mailbox-label-set-title set)))
           ((eq :gone (gethash path *mailbox-label-files*)) (message "~a is not there now" path))
           ((null (gethash path *mailbox-label-files*)) (message "Still looking for ~a: try again" path))
+          ((not (equal path (mailbox-label-read-path (mailbox-label-set-sum set))))
+           (message "~a was not read as this mailbox here, or what was read of it is no longer kept: ~
+                     open it from its directory" path))
           (other (visit-path path :show #'display-buffer))
           (t (visit-path path)))))
 
@@ -468,7 +486,7 @@ their mailboxes, after asking; done in the background."
 jobs keeping labels of mailboxes open that use it, have ended (a few seconds
 at most). The lock file stays, for the sessions that may be waiting for it.
 Returns true when the journal is gone."
-  (loop repeat 100 while (some #'job-running-p writers) do (sleep 0.05))
+  (wait-until (lambda () (notany #'job-running-p writers)) 5 :interval 1/20)
   (let ((path (path-join (mailbox-label-directory) journal)))
     (call-with-state-lock path (lambda () (remove-file path) t) :wait 5)))
 

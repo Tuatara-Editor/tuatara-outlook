@@ -24,7 +24,7 @@ The manual says how, with every key, command and setting.
 
 ## What it needs
 
-- Tuatara 0.90.52 or later.
+- Tuatara 0.90.56 or later.
 - bubblewrap, to read a mailbox. Tuatara needs it for every file from outside.
 - WeasyPrint and poppler (its `pdftoppm`), only to see a message as it looks
   (`C-c p`).

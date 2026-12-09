@@ -73,6 +73,12 @@ deleted items has a section of its own. Under it is each label with the number
 of messages that carry it. The heading says where the labels are kept and how
 much room they take.
 
+A mailbox is opened from the label manager only from where the package last
+read it, as its cache keeps it, found by the mailbox's sum, and visited as any
+file is: listed as a mailbox, or, in an evidence directory, shown as evidence
+is. Any other path is refused, saying so: open the mailbox from its directory
+then.
+
 | Key               | What it does                                           |
 |-------------------+--------------------------------------------------------|
 | ~RET~, ~l~        | On a label, opens its mailbox when the file is there;  |

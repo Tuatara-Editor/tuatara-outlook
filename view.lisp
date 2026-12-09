@@ -49,17 +49,20 @@ saved mail (a .eml that is not binary); NIL for any other."
            (let ((head (file-head native)))
              (and head (not (binary-head-p head)) :eml))))))
 
-(defun outlook-read-file (native &key own)
+(defun outlook-read-file (native &key own brief)
   "The MAIL the file at NATIVE holds, an Outlook item or a saved mail (by its
-first octets), OWN when the mailbox reader wrote it (MIME-MAIL); an error
-saying why when it cannot be read as one or holds more than
-*OUTLOOK-LARGEST-FILE*. Reads it whole, and works out what each
+first octets); an error saying why when it cannot be read as one or holds
+more than *OUTLOOK-LARGEST-FILE*. Reads it whole, and works out what each
 attachment is (MAIL-ATTACHMENT-WORDS): call it from a thread working in the
-background."
-  (let* ((octets (file-octets native :limit *outlook-largest-file*))
-         (mail (if (octets-at-p octets *compound-file-signature*) (msg-read octets) (eml-read octets :own own))))
-    (mapc #'mail-attachment-words (mail-attachments mail))
-    mail))
+background. With OWN, NATIVE is a message the mailbox's reader wrote, which
+is not parsed here: the MAIL is what the reader, shut in, wrote beside it
+\(MAIL-DATA-READ), with BRIEF only as much of its text as a preview shows."
+  (if own
+      (mail-data-read native :brief brief)
+      (let* ((octets (file-octets native :limit *outlook-largest-file*))
+             (mail (if (octets-at-p octets *compound-file-signature*) (msg-read octets) (eml-read octets))))
+        (mapc #'mail-attachment-words (mail-attachments mail))
+        mail)))
 
 ;;; The text shown
 
@@ -140,9 +143,16 @@ its attachments' names and the start of its text alone, no buttons."
             (heading (format nil "Attachments: ~d" (length attachments)))
             (attachment-lines attachments "  ")))
         (let ((earlier (and (not brief) (mail-earlier mail))))
+          (when (and (not brief) (plusp (mail-earlier-unread mail)))
+            (heading "Attachments earlier in this conversation")
+            (put (format nil "  ~:d earlier message~:p could not be read for ~:*~[~;its~:;their~] attachments ~
+                              (too large, or not as written)~%"
+                         (mail-earlier-unread mail))
+                 :warning))
           (when earlier
-            (heading (format nil "Attachments earlier in this conversation: ~d"
-                             (reduce #'+ earlier :key (lambda (e) (length (cdr e))))))
+            (unless (plusp (mail-earlier-unread mail))
+              (heading (format nil "Attachments earlier in this conversation: ~d"
+                               (reduce #'+ earlier :key (lambda (e) (length (cdr e)))))))
             (when (plusp (mail-earlier-left mail))
               (put (format nil "  Those of the latest ~:d messages; ~:d earlier left out~%"
                            *mail-earlier-most* (mail-earlier-left mail))
@@ -209,22 +219,21 @@ of its own called NAME (made unique)."
 
 ;;; Read in the background
 
-(define-record (mail-read-job (:include job) (:constructor make-mail-read-job (buffer path &optional earlier item own))
+(define-record (mail-read-job (:include job)
+                         (:constructor make-mail-read-job (buffer path &optional earlier own brief))
                          (:copier nil))
   "The message in the file at PATH being read for BUFFER, a job; MAIL, what was
 read. EARLIER is the earlier messages of its conversation whose attachments
 it shows, a function of no arguments giving them, each (PATH . WORDS), called
-on the job's thread, or NIL. ITEM is the path of the same message as an
-Outlook item, whose words of itself it shows too, or NIL. OWN is true when
-the mailbox reader wrote the file (OUTLOOK-READ-FILE)."
+on the job's thread, or NIL. OWN is true when the mailbox reader wrote the
+file, BRIEF when only as much is read as a preview shows (OUTLOOK-READ-FILE)."
   (path nil :documentation "The file of the message MAIL-READ-JOB reads.")
   (mail nil :documentation "What was read, a MAIL.")
   (earlier nil
            :documentation "A function giving the earlier messages of the conversation whose attachments it shows,
 each (PATH . WORDS), on the job's thread; or NIL.")
-  (item nil
-        :documentation "The path of the same message as an Outlook item, whose words of itself it shows too, or NIL.")
-  (own nil :documentation "True when the mailbox reader wrote the file MAIL-READ-JOB reads."))
+  (own nil :documentation "True when the mailbox reader wrote the file MAIL-READ-JOB reads.")
+  (brief nil :documentation "True when MAIL-READ-JOB reads only as much as a preview shows."))
 
 (define-job-words mail-read-job
   :doing "Reading the message"
@@ -243,67 +252,62 @@ each (PATH . WORDS), on the job's thread; or NIL.")
 
 (defun mail-attachment-held-apart (attachment path index)
   "A copy of ATTACHMENT, the one at INDEX among the attachments of the message
-in the file at PATH, holding what is said of it but not its contents: they
-are read from PATH again when it is opened (MAIL-WITH-ATTACHMENT-CONTENTS)."
+in the file at PATH, holding what is said of it and where its contents lie,
+but not a message it is: that is read from PATH again when it is opened
+\(MAIL-WITH-ATTACHMENT-CONTENTS)."
   (make-mail-attachment :name (mail-attachment-name attachment) :mime (mail-attachment-mime attachment)
                         :hidden (mail-attachment-hidden attachment) :content-id (mail-attachment-content-id attachment)
                         :why (mail-attachment-why attachment) :description (mail-attachment-description attachment)
-                        :source (cons path index)))
+                        :place (mail-attachment-place attachment)
+                        :source (and (mail-attachment-message attachment) (cons path index))))
 
 (defun mail-read-earlier (mail earlier)
   "Give MAIL the attachments of EARLIER, messages each (PATH . WORDS) in the
-order they were sent: the latest *MAIL-EARLIER-MOST* of them each read as a
-message is (OUTLOOK-READ-FILE), those carrying attachments, each (WORDS .
+order they were sent, messages the mailbox's reader wrote: the latest
+*MAIL-EARLIER-MOST* of them each read as such a message is, briefly
+\(OUTLOOK-READ-FILE with OWN and BRIEF), those carrying attachments, each (WORDS .
 ATTACHMENTS), the attachments held without their contents
 \(MAIL-ATTACHMENT-HELD-APART); one that cannot be read left out. How many
-were left out past the most is kept as its EARLIER-LEFT."
+were left out past the most is kept as its EARLIER-LEFT, and how many could
+not be read (too large to be read briefly, or not as written) as its
+EARLIER-UNREAD."
   (let ((left (max 0 (- (length earlier) *mail-earlier-most*))))
     (setf (mail-earlier-left mail) left
+          (mail-earlier-unread mail) 0
           (mail-earlier mail)
           (loop for (path . words) in (nthcdr left earlier)
-                for read = (handler-case (outlook-read-file path) (error () nil))
+                for read = (handler-case (outlook-read-file path :own t :brief t)
+                             (error () (incf (mail-earlier-unread mail)) nil))
                 when (and read (mail-attachments read))
                   collect (cons words (loop for attachment in (mail-attachments read)
                                             for index from 0
                                             collect (mail-attachment-held-apart attachment path index)))))))
 
-(defun mail-with-item-details (mail item)
-  "MAIL with what the Outlook item at ITEM, the same message, says of itself
-\(MSG-MAIL's details: its kind, flags, when it was made and changed, its
-entry identifier) added to its details where MAIL lacks them; MAIL as it is
-when the item cannot be read."
-  (let ((read (handler-case (msg-read (file-octets item :limit *outlook-largest-file*)) (error () nil))))
-    (when read
-      (loop for (label . text) in (mail-details read)
-            unless (assoc label (mail-details mail) :test #'string=) do (mail-detail mail label text)))
-    mail))
-
-(defun mail-view-buffer (native &key safe name preview earlier item own)
+(defun mail-view-buffer (native &key safe name preview earlier own)
   "The buffer showing the message in the file at NATIVE (an Outlook item or a
 saved mail), read in the background when there is none yet; called NAME, or
 by the file's name; SAFE when the file is to be shown as text safely
 \(\\[outlook-view-file-text]). With PREVIEW, one of its own for the preview beside
-a mailbox's list (*MAIL-PREVIEWS*), its name saying so. EARLIER, a function
+a mailbox's list (*MAIL-PREVIEWS*), its name saying so, a message of a
+mailbox read only as far as a preview shows. EARLIER, a function
 of no arguments giving the earlier messages of its conversation, each (PATH .
 WORDS), is called in the background, and those messages are read with it for
-their attachments (MAIL-READ-EARLIER). ITEM, the path of the same message as
-an Outlook item, adds what that says of itself (MAIL-WITH-ITEM-DETAILS). OWN
-when the mailbox reader wrote the file, whose reading notes it then shows as
-such (OUTLOOK-READ-FILE)."
+their attachments (MAIL-READ-EARLIER). OWN when the mailbox reader wrote the
+file, which is then not parsed here: what the reader wrote beside it is shown
+\(OUTLOOK-READ-FILE)."
   (let ((name (format nil "~a~:[~; (preview)~]" (or (one-line name) (native-file-name native)) preview)))
     (reading-buffer (if preview '*mail-previews* '*mail-views*) (lambda (b) (car (buffer-local b 'mail-source))) native
                     name (format nil "Reading ~a...~%" name) 'outlook-view-mode
                     (lambda (buffer)
                       (setf (buffer-local buffer 'mail-source) (cons native safe))
-                      (start-job-thread (make-mail-read-job buffer native earlier item own)
+                      (start-job-thread (make-mail-read-job buffer native earlier own preview)
                                         (lambda (job)
                                           (let ((mail (outlook-read-file (mail-read-job-path job)
-                                                                         :own (mail-read-job-own job))))
+                                                                         :own (mail-read-job-own job)
+                                                                         :brief (mail-read-job-brief job))))
                                             (when (mail-p mail)
                                               (mail-read-earlier mail (let ((earlier (mail-read-job-earlier job)))
-                                                                        (and earlier (funcall earlier))))
-                                              (when (mail-read-job-item job)
-                                                (mail-with-item-details mail (mail-read-job-item job))))
+                                                                        (and earlier (funcall earlier)))))
                                             (setf (mail-read-job-mail job) mail)))
                                         :name "tuatara mail reading")))))
 
@@ -329,46 +333,68 @@ or NIL for a file it does not show.")
 (define-record (mail-attachment-read-job (:include mail-read-job)
                                          (:constructor make-mail-attachment-read-job (buffer path attachment then))
                                          (:copier nil))
-  "The earlier message in the file at PATH read again for ATTACHMENT, one of
-its attachments held without its contents (MAIL-ATTACHMENT-SOURCE), a job;
-THEN is called with ATTACHMENT once its contents are back. FRESH is the
-attachment as read again, its contents decoded."
-  (attachment nil :documentation "The attachment MAIL-ATTACHMENT-READ-JOB reads the contents of.")
-  (then nil :documentation "What is done with the attachment once its contents are back, a function of it.")
-  (fresh nil :documentation "The attachment as read again, its contents decoded, or NIL when it is not there."))
+  "ATTACHMENT made ready to be opened in the background, a job: for a
+message attached to an earlier message held without it
+\(MAIL-ATTACHMENT-SOURCE), that earlier message, in the file at PATH, read
+again; for one holding contents, the private copy of them made
+\(MAIL-ATTACHMENT-COPY). THEN is called with ATTACHMENT once it is ready.
+FRESH is the attachment as read again."
+  (attachment nil :documentation "The attachment MAIL-ATTACHMENT-READ-JOB makes ready.")
+  (then nil :documentation "What is done with the attachment once it is ready, a function of it.")
+  (fresh nil :documentation "The attachment as read again, or NIL when it is not there."))
+
+(define-job-words mail-attachment-read-job
+  :doing "Reading the attachment"
+  :description (format nil "Reading the attachment ~a"
+                       (or (one-line (mail-attachment-name (mail-attachment-read-job-attachment job))) "(no name)"))
+  :verb "read the attachment"
+  :left-words "nothing read"
+  :at-exit :quiet)
 
 (defun mail-attachment-read-work (job)
-  "Read the message of JOB, a MAIL-ATTACHMENT-READ-JOB, again and decode the
-contents of the attachment it is for."
+  "Make the attachment of JOB, a MAIL-ATTACHMENT-READ-JOB, ready: the message
+it came with read again (OUTLOOK-READ-FILE with OWN) when it is held apart,
+then the private copy of its contents made, when it has contents and is no
+message."
   (let* ((attachment (mail-attachment-read-job-attachment job))
-         (fresh (nth (cdr (mail-attachment-source attachment))
-                     (mail-attachments (outlook-read-file (mail-read-job-path job))))))
-    (when (and fresh (equal (mail-attachment-name fresh) (mail-attachment-name attachment)))
-      (mail-attachment-contents fresh)
-      (setf (mail-attachment-read-job-fresh job) fresh))))
+         (source (mail-attachment-source attachment))
+         (ready (if source
+                    (let ((fresh (nth (cdr source)
+                                      (mail-attachments (outlook-read-file (mail-read-job-path job) :own t)))))
+                      (when (and fresh (equal (mail-attachment-name fresh) (mail-attachment-name attachment)))
+                        (setf (mail-attachment-read-job-fresh job) fresh)))
+                    attachment)))
+    (when (and ready (null (mail-attachment-message ready)) (mail-attachment-has-contents-p ready))
+      (mail-attachment-copy ready))))
 
 (defmethod job-take-in ((job mail-attachment-read-job))
-  "Give the attachment its contents back and do what was asked with it, or say
-why they could not be read."
+  "Give the attachment what was read of it and do what was asked with it, or
+say why it could not be read."
   (let ((attachment (mail-attachment-read-job-attachment job))
         (fresh (mail-attachment-read-job-fresh job)))
     (cond ((not (eq (job-status job) :done))
            (message "~a could not be read: ~a" (one-line (mail-attachment-name attachment)) (job-ending-words job)))
-          ((null fresh)
+          ((and (mail-attachment-source attachment) (null fresh))
            (message "~a is no longer in the message it came with" (one-line (mail-attachment-name attachment))))
-          (t (setf (mail-attachment-octets attachment) (mail-attachment-octets fresh)
-                   (mail-attachment-message attachment) (mail-attachment-message fresh)
-                   (mail-attachment-why attachment) (mail-attachment-why fresh)
-                   (mail-attachment-source attachment) nil)
+          (t (when fresh
+               (setf (mail-attachment-place attachment) (mail-attachment-place fresh)
+                     (mail-attachment-message attachment) (mail-attachment-message fresh)
+                     (mail-attachment-why attachment) (mail-attachment-why fresh)
+                     (mail-attachment-copy-path attachment) (mail-attachment-copy-path fresh)
+                     (mail-attachment-source attachment) nil))
              (funcall (mail-attachment-read-job-then job) attachment)))))
 
 (defun mail-with-attachment-contents (attachment then)
-  "Call THEN with ATTACHMENT once it holds its contents: at once, or for one
-of an earlier message held without them (MAIL-ATTACHMENT-HELD-APART) after
-that message is read again in the background."
+  "Call THEN with ATTACHMENT once it is ready to be opened: at once for a
+message read already or an attachment holding nothing; else after it is made
+ready in the background (MAIL-ATTACHMENT-READ-WORK), a message attached to an
+earlier message read again and the private copy of contents made, so that
+nothing large is read or written while you wait."
   (let ((source (mail-attachment-source attachment)))
-    (if source
-        (start-job-thread (make-mail-attachment-read-job (current-buffer) (car source) attachment then)
+    (if (or source
+            (and (null (mail-attachment-message attachment)) (mail-attachment-has-contents-p attachment)))
+        (start-job-thread (make-mail-attachment-read-job (current-buffer) (if source (car source) "")
+                                                         attachment then)
                           #'mail-attachment-read-work :name "tuatara mail reading")
         (funcall then attachment))))
 
@@ -377,8 +403,10 @@ that message is read again in the background."
 other from its private copy (MAIL-ATTACHMENT-COPY), an Outlook item or a
 saved mail as a message, a PDF, an Office document or a picture as rimu
 shows it (*MAIL-ATTACHMENT-VIEWS*), the rest visited safely (read only,
-nothing in it acted on, a binary one in the hex view). Nothing is saved
-where you keep your files."
+nothing in it acted on, a binary one in the hex view). An Outlook item or a
+saved mail among the attachments of a message of a mailbox that its reader
+did not read as a message (one nested too deep) is visited safely too, never
+parsed here. Nothing is saved where you keep your files."
   (mail-with-attachment-contents
    attachment
    (lambda (attachment)
@@ -387,7 +415,9 @@ where you keep your files."
               (mail-show-message (mail-attachment-message attachment) name))
              ((mail-attachment-has-contents-p attachment)
               (let ((copy (mail-attachment-copy attachment)))
-                (cond ((outlook-message-kind copy) (show-buffer (mail-view-buffer copy :safe t)))
+                (cond ((and (outlook-message-kind copy) (null (mail-attachment-place attachment)))
+                       (show-buffer (mail-view-buffer copy :safe t)))
+                      ((outlook-message-kind copy) (visit-path copy :safe t))
                       ((some (lambda (view) (funcall view copy (lambda (buffer) (show-buffer buffer))))
                              *mail-attachment-views*))
                       (t (visit-path copy :safe t)))

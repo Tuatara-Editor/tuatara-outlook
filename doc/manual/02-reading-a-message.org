@@ -34,7 +34,8 @@ In a message, ~h~ moves the cursor left, as everywhere.
 ** Attachments
 
 ~RET~ on an attachment opens it in Tuatara from a copy only you can read.
-Nothing in it is run.
+Nothing in it is run. The copy is made in the background, so a large
+attachment opens once it is written, while you go on.
 
 ~C-c o~ opens it in the desktop's own program for its kind, after asking. The
 copy is private to you, and only a kind that may be opened outside Tuatara is
@@ -48,11 +49,12 @@ of a mailbox writes them. A header of that name a sender wrote is kept as
 own name in a saved mail opened by itself, as any other header. An attachment
 whose contents are missing is a short text of that name saying so.
 
-A message attached to a message is shown as a message. How many levels deep
-this goes is set by =*outlook-nesting-limit*=; deeper ones are listed as not
-read. The messages attached to a message are limited in number, so that a small
-file cannot make the reader take memory or time without end; chapter 7 gives
-the limits.
+A message attached to a message is shown as a message, and so, in a message
+of a mailbox, is an Outlook item or saved mail attached to it as a file. How
+many levels deep this goes is set by =*outlook-nesting-limit*=; deeper ones
+are listed as not read. The messages attached to a message are limited in
+number, so that a small file cannot make the reader take memory or time
+without end; chapter 7 gives the limits.
 
 ** Seeing a message as it looks
 
@@ -88,7 +90,8 @@ opened from its list ends with "Attachments earlier in this conversation". Each
 attachment is shown under the subject, sender and date of the message it came
 with, and how it was found (by In-Reply-To, by References, or by the
 conversation index of the header or of the Outlook item). It says too when one
-Message-ID is given to several messages. ~RET~ on one opens it as the message's
+Message-ID is given to several messages, and how many earlier messages could
+not be read for their attachments. ~RET~ on one opens it as the message's
 own attachments open, from a copy only you can read, shut in the sandbox,
 nothing in it run.
 

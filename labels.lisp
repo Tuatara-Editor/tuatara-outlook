@@ -33,11 +33,32 @@ nothing is left."
   "What a message of a mailbox, PART (MIME-READ) in FOLDER, is known by from one
 reading of the mailbox to the next: its folder, its Message-ID (empty when it
 has none) and the SHA-256 sum of its headers as written, apart by tabs, each
-of the first two on one line (ONE-LINE, which leaves no tab). Two messages of one folder alike in
-all three are told apart by their order (MAILBOX-NUMBER-IDENTITIES)."
-  (let ((id (mime-header part "message-id")))
-    (format nil "~a~c~a~c~a" (one-line folder) #\Tab (if id (one-line id) "") #\Tab
+of the first two on one line (ONE-LINE, which leaves no tab); a Message-ID
+longer than *MAILBOX-ID-MOST* characters, which no mail program writes, as
+sha256: and its sum. Two messages of one folder alike in all three are told
+apart by their order (MAILBOX-NUMBER-IDENTITIES)."
+  (let* ((header (mime-header part "message-id"))
+         (id (if header (one-line header) "")))
+    (format nil "~a~c~a~c~a" (one-line folder) #\Tab
+            (if (> (length id) *mailbox-id-most*) (format nil "sha256:~a" (octets-sha256 (string-octets id))) id)
+            #\Tab
             (octets-sha256 (mime-part-octets part) :start (mime-part-start part) :end (mime-part-header-end part)))))
+
+(defun mailbox-identity-p (text)
+  "True when TEXT may be the identity of a message of a mailbox as its
+reader writes it (MAILBOX-MESSAGE-IDENTITY): a folder of no more than 16,384
+characters, a Message-ID of no more than *MAILBOX-ID-MOST* and a SHA-256 sum
+in hexadecimal, apart by tabs, each on one line as ONE-LINE leaves it (no
+control character, line separator or direction control), so that it is
+written in the labels journal as it is."
+  (let ((fields (uiop:split-string text :separator (string #\Tab))))
+    (and (= 3 (length fields))
+         (<= (length (first fields)) 16384) (<= (length (second fields)) *mailbox-id-most*)
+         (= 64 (length (third fields)))
+         (every (lambda (c) (or (char<= #\0 c #\9) (char<= #\a (char-downcase c) #\f))) (third fields))
+         (every (lambda (field)
+                  (and (notany (lambda (c) (control-code-p (char-code c))) field) (string= field (one-line field))))
+                fields))))
 
 (defun mailbox-number-identities (folders)
   "Give each message of FOLDERS, each (NAME . ITEMS), whose identity an earlier
@@ -112,8 +133,12 @@ changed; NIL for a journal with none."
 
 (defun mailbox-label-line (sign label identity)
   "The journal's line putting LABEL on the message IDENTITY, SIGN +, or
-taking it off, SIGN -."
-  (format nil "~a~c~a~c~a~%" sign #\Tab label #\Tab identity))
+taking it off, SIGN -: the label and each field of the identity between its
+tabs on one line (ONE-LINE), so that nothing written from a message breaks
+the line."
+  (format nil "~a~c~a~c~{~a~^~c~}~%" sign #\Tab (one-line label) #\Tab
+          (loop for (field . more) on (uiop:split-string identity :separator (string #\Tab))
+                collect (one-line field) when more collect #\Tab)))
 
 (defparameter *mailbox-journal-slack* 256
   "How many lines a labels journal may hold beyond twice the labels it leaves

@@ -68,6 +68,12 @@ name without it, a name taken gets =(2)=, =(3)= and so on, and nothing is
 overwritten. It is written in the background, a file stopped half-way deleted,
 and never in an evidence directory. Contacts and appointments are left out.
 
+The new mailbox is written by the package's reader, shut in by Tuatara's
+sandbox as when a mailbox is read (chapter 3), into a directory of your cache
+only you can read, then copied to the file asked for: no Outlook item is
+parsed in the editor. It is held to =*outlook-mailbox-seconds*= and
+=*outlook-mailbox-space*=.
+
 Each message is written from the Outlook item written of it as the mailbox was
 read: every property, recipient and attachment the mailbox gave it, a message
 attached to it with its own, and its named properties (Outlook's categories, a

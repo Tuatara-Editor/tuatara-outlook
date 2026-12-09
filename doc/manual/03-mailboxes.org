@@ -22,13 +22,27 @@ the refusal says so.
 A mailbox is read where it is, a block at a time, never whole, however large it
 is, and never in the editor. The package's reader runs in a Tuatara of its own
 shut in by Tuatara's sandbox. There it sees the mailbox, read only, and the
-directory it writes the messages in, and nothing else. The editor reads only
-the messages written. The mailbox itself is never written to, nor its access
-time changed. Without the sandbox (=bwrap=), no mailbox is read.
+directory it writes the messages in, and nothing else. The mailbox itself is
+never written to, nor its access time changed. Without the sandbox (=bwrap=),
+no mailbox is read.
+
+No message of a mailbox is parsed in the editor either. The reader parses each
+message as it writes it, and writes beside it one more file holding all the
+editor shows of it: what its line in the list shows, the text a search of the
+list looks through, its fields, and the message read, with its text, its
+headers, what it says of itself, its attachments and what each is, a message
+attached read as one, and the contents of each attachment. The editor reads
+that with Tuatara's own JSON reader, within limits (chapter 7), and an
+attachment's contents only when it is opened. An Outlook item or saved mail
+attached deeper than =*outlook-nesting-limit*= opens as a file, safely, not
+as a message.
 
 The messages are written to your cache directory, each twice: as saved mail and
 as an Outlook item holding every property the mailbox gives it, so that they can
-be copied out as either. A contact is written as a vCard (=.vcf=). An
+be copied out as either. Each attachment's contents are written a third time,
+as they are, in the file beside the message for the editor: what is written
+of a mailbox takes about three times the room of its attachments, and more
+than its messages' text. A contact is written as a vCard (=.vcf=). An
 appointment, a task or a journal entry is written as iCalendar (=.ics=); its
 organiser and attendees are written with their mail addresses, and one without
 an address is left out. What could not be read of a contact or an appointment
@@ -44,8 +58,9 @@ more than =*outlook-largest-file*= of its file, a part it names again and again
 counted each time. Its text and the attachments read by then are kept, and what
 is past them is said in the message.
 
-On a mailbox of 20,000 messages (340 MB), the package reads and writes its
-messages in 5.3 seconds and lists what it wrote in 8.8 seconds.
+On a mailbox of 1,000 messages carrying 750 MB of attachments, the package
+reads and writes its messages in 78 seconds and lists what it wrote in 0.3
+seconds; opened again, the mailbox is listed from the cache in 0.7 seconds.
 
 ** Nothing is left out without a word
 
@@ -83,9 +98,10 @@ Tuatara itself reads those.
 
 What was written of a mailbox is kept in Tuatara's cache after the list is
 closed. It is found again by the mailbox's SHA-256 sum and the options it was
-read with (=*outlook-include-deleted*=). Opening the same mailbox again, from
-this computer or from a server, sums it and lists it from what was kept,
-without reading it again.
+read with (=*outlook-include-deleted*=). A mailbox read by an earlier version
+of the package, which wrote less beside each message, is read again. Opening
+the same mailbox again, from this computer or from a server, sums it and lists
+it from what was kept, without reading it again.
 
 It is cleared as Tuatara clears every entry of its cache: =*cache-keep*= after
 it was last used, one day as standard, never while the list is open, never when

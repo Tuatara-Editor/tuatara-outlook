@@ -96,7 +96,7 @@ could not be read as one. BODY is its text to show, read from BODY-KIND, and
 HTML a function giving the HTML it is written in, when it has one.
 ATTACHMENTS is each a MAIL-ATTACHMENT; EARLIER the attachments of the earlier
 messages of its conversation, EARLIER-LEFT how many of those messages were
-left out."
+left out, EARLIER-UNREAD how many could not be read."
   (from nil :documentation "Who MAIL is from, as written to be read (a name with its address).")
   (to nil :documentation "Who MAIL is to, as written to be read (names with their addresses).")
   (cc nil :documentation "Who MAIL is copied to (carbon copy, CC), as written to be read.")
@@ -120,14 +120,17 @@ ATTACHMENTS), WORDS saying which message they came with.")
   (earlier-left 0
                 :documentation "How many earlier messages of the conversation of MAIL carrying attachments are left
 out of its EARLIER, past the most shown (*MAIL-EARLIER-MOST*).")
+  (earlier-unread 0
+                  :documentation "How many earlier messages of the conversation of MAIL could not be read for their
+attachments (MAIL-READ-EARLIER).")
   (notes '() :documentation "What could not be read of MAIL, in words."))
 
 (define-record (mail-attachment (:copier nil))
   "An attachment of a MAIL. NAME is as the item gives it. OCTETS is its
 contents, or PART, the part of internet mail they are decoded from when
-asked (MAIL-ATTACHMENT-CONTENTS), or MESSAGE, a MAIL, when it is a message
-itself. MIME is the Multipurpose Internet Mail Extensions (MIME) type the
-item says it is. HIDDEN is true when the item hides it from its reader.
+asked (MAIL-ATTACHMENT-CONTENTS), or PLACE, where they were written as a
+mailbox was read, or MESSAGE, a MAIL, when it is a message itself. MIME is
+the Multipurpose Internet Mail Extensions (MIME) type the item says it is. HIDDEN is true when the item hides it from its reader.
 CONTENT-ID is set when the body shows it in place. WHY is what it is in words
 when it holds neither octets nor a message read (one too deep, an embedded
 object). COPY-PATH is the path of the private copy of its octets once one is
@@ -140,6 +143,9 @@ where they are read from when it is opened."
   (part nil
         :documentation "The part of internet mail the contents of MAIL-ATTACHMENT are decoded from when asked
 \(MAIL-ATTACHMENT-CONTENTS).")
+  (place nil
+         :documentation "Where the contents of MAIL-ATTACHMENT were written as its mailbox was read, read when asked
+\(MAIL-ATTACHMENT-CONTENTS), as MAIL-DATA-PLACE gives it; or NIL.")
   (message nil :documentation "A MAIL, when MAIL-ATTACHMENT is a message itself.")
   (mime nil :documentation "The Multipurpose Internet Mail Extensions (MIME) type the item says MAIL-ATTACHMENT is.")
   (hidden nil :documentation "True when the item hides MAIL-ATTACHMENT from its reader.")
