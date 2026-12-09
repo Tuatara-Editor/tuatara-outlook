@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.44 and later</small>
+<small>for Tuatara 0.90.56 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -39,8 +39,8 @@
 <tr><td><kbd>C-c o</kbd></td><td>Opens the attachment at point in the</td></tr>
 <tr><td></td><td>desktop's own program for its kind, after</td></tr>
 <tr><td></td><td>asking. See below.</td></tr>
-<tr><td><kbd>C-c p</kbd></td><td>Shows the message as it looks. <kbd>C-c t</kbd></td></tr>
-<tr><td></td><td>there comes back to the message.</td></tr>
+<tr><td><kbd>C-c p</kbd></td><td>Shows the message as it looks. <kbd>T</kbd> there</td></tr>
+<tr><td></td><td>comes back to the message.</td></tr>
 <tr><td><kbd>C-c t</kbd></td><td>Shows the message's file as its text:</td></tr>
 <tr><td></td><td>opened safely when the message came from a</td></tr>
 <tr><td></td><td>mailbox or an attachment, else as any file</td></tr>
@@ -48,7 +48,7 @@
 <tr><td><kbd>q</kbd></td><td>Closes the message, back to the mailbox</td></tr>
 <tr><td></td><td>(or wherever it was opened from).</td></tr>
 </tbody></table></div>
-<p><kbd>h</kbd> moves the cursor left, as everywhere.</p>
+<p>In a message, <kbd>h</kbd> moves the cursor left, as everywhere.</p>
 <div class="tablewrap"><table>
 <thead>
 <tr><th>Modal</th><th>Non-modal</th><th>Command</th><th>What it does</th></tr>
@@ -60,25 +60,32 @@
 </tbody></table></div>
 <h2 id="attachments"><span class="num">2.2</span> Attachments</h2>
 <p><kbd>RET</kbd> on an attachment opens it in Tuatara from a copy only you can read.
-Nothing in it is run.</p>
+Nothing in it is run. The copy is made in the background, so a large
+attachment opens once it is written, while you go on.</p>
 <p><kbd>C-c o</kbd> opens it in the desktop's own program for its kind, after asking. The
 copy is private to you, and only a kind that may be opened outside Tuatara is
 opened: a picture, a PDF, a sound, a video or an Office document. That program
 is not shut in the sandbox.</p>
 <p>A part that cannot be read (an attachment, a value) is said so in the message,
-in lines that <code>Reading note</code> shows when the message is opened. An attachment
+in lines that <code>Reading note</code> shows when the message is opened. Only the reader
+of a mailbox writes them. A header of that name a sender wrote is kept as
+<code>X-Original-Tuatara-Reading-Note</code> in a message of a mailbox, and shown by its
+own name in a saved mail opened by itself, as any other header. An attachment
 whose contents are missing is a short text of that name saying so.</p>
-<p>A message attached to a message is shown as a message. How many levels deep
-this goes is set by <code>*outlook-nesting-limit*</code>; deeper ones are listed as not
-read. A message and the messages attached to it and to those are limited to 256,
-so that a small file cannot make the reader take memory or time without end.</p>
+<p>A message attached to a message is shown as a message, and so, in a message
+of a mailbox, is an Outlook item or saved mail attached to it as a file. How
+many levels deep this goes is set by <code>*outlook-nesting-limit*</code>; deeper ones
+are listed as not read. The messages attached to a message are limited in
+number, so that a small file cannot make the reader take memory or time
+without end; chapter 7 gives the limits.</p>
 <h2 id="seeing-a-message-as-it-looks"><span class="num">2.3</span> Seeing a message as it looks</h2>
 <p><kbd>C-c p</kbd> in a message draws it as a mail program shows it. Its HTML is laid out
 as on a screen, with its colours, tables and fonts and the pictures it carries
-in their places. Above it are its headers (from, to, subject, dates, attachments)
-as a mail program prints them, and its internet headers, whole as they came, are
-on a page of their own after it. The pages are shown in Tuatara's PDF view, with
-its keys (zoom, search, the text).</p>
+in their places. Above it are its headers (from, to, subject, dates,
+attachments) as a mail program prints them, and its internet headers, whole as
+they came, are on a page of their own after it. The pages are shown in
+Tuatara's PDF view, with its keys for zoom and search; <kbd>T</kbd> there comes back to
+the message.</p>
 <p>The HTML comes from the message itself: the HTML part of a saved mail, an
 Outlook item's HTML, or the HTML its rich text keeps. A message of plain text
 alone looks as it is shown already.</p>
@@ -99,7 +106,8 @@ opened from its list ends with &quot;Attachments earlier in this conversation&qu
 attachment is shown under the subject, sender and date of the message it came
 with, and how it was found (by In-Reply-To, by References, or by the
 conversation index of the header or of the Outlook item). It says too when one
-Message-ID is given to several messages. <kbd>RET</kbd> on one opens it as the message's
+Message-ID is given to several messages, and how many earlier messages could
+not be read for their attachments. <kbd>RET</kbd> on one opens it as the message's
 own attachments open, from a copy only you can read, shut in the sandbox,
 nothing in it run.</p>
 <p>Only the latest 50 earlier mails of a conversation are looked through, so that
@@ -113,8 +121,8 @@ conversation and each reply adds 5, so a message whose index is the start of
 this one's is earlier in the same conversation. The links are read as the
 mailbox is listed and looked up in tables made once. Reading the earlier mails
 is part of reading the message, in the background.</p>
-<p>In the Enron sample mailbox (71 messages) every message has a conversation
-index, none has <code>In-Reply-To</code> or <code>References</code>, and two find an earlier message.</p>
+<p>In a sample mailbox of 71 messages every message has a conversation index,
+none has <code>In-Reply-To</code> or <code>References</code>, and two find an earlier message.</p>
 <div class="node end"><span>Previous: <a href="01-what-outlook-is.html">What outlook is</a></span><span>Next: <a href="03-mailboxes.html">Mailboxes</a></span><span>Up: <a href="index.html">Contents</a></span></div>
 </article>
 </main>

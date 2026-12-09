@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.44 and later</small>
+<small>for Tuatara 0.90.56 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -62,11 +62,33 @@ left out, and the list says so.</p>
 <p>These are not settings:</p>
 <ul>
 <li>a message is read with no more than an eighth of the reader's memory;</li>
-<li>at most 256 messages attached to a message and to those;</li>
+<li>at most 256 messages attached to a message of a mailbox and to those, and
+  1,000 items in an Outlook item opened as a file, itself and what is attached
+  to it at every depth; those past the limit are listed as not read;</li>
+<li>at most 5,000 parts of one message, all its multiparts together; those after
+  are left out, and the message says so;</li>
+<li>at most 1,000 earlier messages followed from one message by their
+  Message-IDs, however the mailbox links them, beside the 50 whose attachments
+  are looked through (chapter 2);</li>
+<li>at most 100 problems of one mailbox said in words; the rest are counted;</li>
 <li>a message of parts within parts is read as deep as twice
   <code>*outlook-nesting-limit*</code>;</li>
 <li>a message or a part has its first 10,000 headers read, or its first megabyte
   of them; the rest is read as its text, and the message says so;</li>
+<li>what the reader wrote beside a message for the editor is read with its
+  index no larger than 4 MB and of no more than 50,000 values, what the
+  message says of itself and its attachments no larger than 16 MB, at most
+  20,000 attachments, details and notes in all, and no message nested deeper
+  than <code>*outlook-nesting-limit*</code>; anything else is refused and the message
+  listed as not read. A sender, a subject, a detail or an attachment's name is
+  kept to 4,096 characters, on one line; a Message-ID to 998 characters, and
+  at most 100 earlier messages named by one message; a list offers its
+  filters the first 10,000 names of fields its messages have, in 1 MB, and
+  says so when there were more;</li>
+<li>a message opened reads no more of its text and internet headers, with
+  those of the messages attached to it, than an eighth of
+  <code>*outlook-largest-file*</code>; a preview, and an earlier message read for its
+  attachments, no more than 64 KB. What is left out is said in the message;</li>
 <li>folders more than 64 deep are listed under <code>Orphans</code>;</li>
 <li>a folder whose path would pass 1,024 octets has its name cut.</li>
 </ul>

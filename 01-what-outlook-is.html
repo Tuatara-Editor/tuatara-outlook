@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.44 and later</small>
+<small>for Tuatara 0.90.56 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -74,9 +74,25 @@ settings and limits, and chapter 8 lists every command and setting.</p>
 <p>The commands of outlook are on <code>C-c</code> keys, in the message and in the lists:
 <code>C-c o</code>, <code>C-c p</code> and <code>C-c t</code> in a message, <code>C-c h</code>, <code>C-c c</code>, <code>C-c L</code> and
 <code>C-c M</code> in a mailbox's list, <code>C-c O</code>, <code>C-c R</code> and so on in the label manager.
-The package binds no key of one character, so that its keys never clash with
-yours; the README gives the lines for your init file that bind them again. The
-keys are in the chapter of each part. Chapter 8 has them all.</p>
+The package binds no key of one character for its own commands, so that its
+keys never clash with yours. The keys are in the chapter of each part. Chapter 8
+has them all.</p>
+<p>To have one-letter keys too, put these lines in your init file, inside the
+<code>load-package &quot;outlook&quot;</code> form after its <code>:config</code>, so that they run once the
+package is loaded:</p>
+<pre class="ex"><code class="language-lisp">(bind-key &quot;O&quot; 'outlook-open-attachment-outside :map 'outlook-view-mode)
+(bind-key &quot;T&quot; 'outlook-view-file-text :map 'outlook-view-mode)
+(bind-key &quot;P&quot; 'outlook-view-pages :map 'outlook-view-mode)
+(bind-key &quot;C&quot; 'outlook-export :map 'outlook-mailbox-mode)
+(bind-key &quot;+&quot; 'outlook-label :map 'outlook-mailbox-mode)
+(bind-key &quot;-&quot; 'outlook-unlabel :map 'outlook-mailbox-mode)
+(bind-key &quot;L&quot; 'outlook-filter-labels :map 'outlook-mailbox-mode)
+(bind-key &quot;M&quot; 'outlook-label-manager :map 'outlook-mailbox-mode)
+(bind-key &quot;R&quot; 'outlook-label-rename :map 'outlook-label-manager-mode)
+(bind-key &quot;D&quot; 'outlook-labels-forget :map 'outlook-label-manager-mode)
+(bind-key &quot;E&quot; 'outlook-labels-export :map 'outlook-label-manager-mode)
+(bind-key &quot;I&quot; 'outlook-labels-import :map 'outlook-label-manager-mode)
+</code></pre>
 <div class="node end"><span>Next: <a href="02-reading-a-message.html">Reading a message</a></span><span>Up: <a href="index.html">Contents</a></span></div>
 </article>
 </main>

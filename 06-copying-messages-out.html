@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.44 and later</small>
+<small>for Tuatara 0.90.56 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -53,8 +53,9 @@ and <kbd>M-x outlook-export-pst</kbd> do the same without the menu.</p>
 <p>Marks stay on messages a filter hides, and <kbd>C-c c</kbd> copies them too. The question
 names how many it copies.</p>
 <p><kbd>a</kbd> in the menu, All shown, switches from the messages marked to every message
-the list's filters leave, those under folded folders too, marked or not. So <kbd>C a
-e</kbd> copies out as saved mail all that a search, a label or a field filter left.</p>
+the list's filters leave, those under folded folders too, marked or not. So
+<kbd>C-c c a e</kbd> copies out as saved mail all that a search, a label or a field
+filter left.</p>
 <p>Copying runs in the background. The message line then says how many were copied
 and which could not be. Nothing is copied into an evidence directory, nor where
 you may not write: the message line says why, before anything is written.</p>
@@ -80,11 +81,18 @@ are listed in, below its top folder. It asks for the file. <code>.pst</code> is 
 name without it, a name taken gets <code>(2)</code>, <code>(3)</code> and so on, and nothing is
 overwritten. It is written in the background, a file stopped half-way deleted,
 and never in an evidence directory. Contacts and appointments are left out.</p>
+<p>The new mailbox is written by the package's reader, shut in by Tuatara's
+sandbox as when a mailbox is read (chapter 3), into a directory of your cache
+only you can read, then copied to the file asked for: no Outlook item is
+parsed in the editor. It is held to <code>*outlook-mailbox-seconds*</code> and
+<code>*outlook-mailbox-space*</code>.</p>
 <p>Each message is written from the Outlook item written of it as the mailbox was
 read: every property, recipient and attachment the mailbox gave it, a message
 attached to it with its own, and its named properties (Outlook's categories, a
 contact's addresses, an appointment's times and the rest) with what they stand
-for, given numbers of the new mailbox's own.</p>
+for, given numbers of the new mailbox's own. A mailbox has numbers for 32,768
+names; past that, a property of a new name is left out, and the message line
+says how many were.</p>
 <p>The mailbox is written as Microsoft's
 <a href="https://learn.microsoft.com/openspecs/office_file_formats/ms-pst/">MS-PST</a>
 lays out the Unicode format Outlook 2003 and later read. Its strings are in

@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.44 and later</small>
+<small>for Tuatara 0.90.56 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -80,9 +80,8 @@ again with only the labels it leaves once it has grown long.</p>
 file's name, the path it was last opened from, its size, its SHA-256 sum and
 when its labels last changed. A file from before it existed still reads, and is
 given the line the next time its mailbox is opened.</p>
-<p>Labels put on when readpst read mailboxes were kept under the headers readpst
-wrote, which the package writes otherwise. They stay in the labels file, and the
-label manager shows them, but they show on no message read now.</p>
+<p>Labels from before the package read mailboxes itself stay in the labels file
+and the label manager shows them, but they show on no message.</p>
 <h2 id="the-label-manager"><span class="num">5.3</span> The label manager</h2>
 <p><kbd>M-x outlook-label-manager</kbd>, or <kbd>C-c M</kbd> in a mailbox's list, lists every
 mailbox that has labels, one section each: its file's name, the path it was last
@@ -91,6 +90,11 @@ many labels and messages, and when they last changed. A mailbox read with its
 deleted items has a section of its own. Under it is each label with the number
 of messages that carry it. The heading says where the labels are kept and how
 much room they take.</p>
+<p>A mailbox is opened from the label manager only from where the package last
+read it, as its cache keeps it, found by the mailbox's sum, and visited as any
+file is: listed as a mailbox, or, in an evidence directory, shown as evidence
+is. Any other path is refused, saying so: open the mailbox from its directory
+then.</p>
 <div class="tablewrap"><table>
 <thead>
 <tr><th>Key</th><th>What it does</th></tr>
@@ -119,8 +123,8 @@ much room they take.</p>
 <tr><td></td><td>after they were forgotten.</td></tr>
 </tbody></table></div>
 <p>Each change is lines added to the mailbox's journal, so labels another session
-put on meanwhile stay. Earlier versions kept a <code>names</code> file in the labels
-directory. It is left where it is and ignored, and can be deleted.</p>
+put on meanwhile stay. A <code>names</code> file in the labels directory, left by earlier
+versions, is ignored and can be deleted.</p>
 <p>The manager reads and changes the journals in the background, so it never holds
 the editor up. The heading says what is under way, and a second change waits for
 the first. A file read by <kbd>C-c i</kbd> is accepted only when its sum is exactly 64
