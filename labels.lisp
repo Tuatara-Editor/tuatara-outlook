@@ -80,21 +80,26 @@ they were written, so that no two share labels."
   "The labels LINES of a mailbox's journal leave, a table from each message's
 identity to its labels in the order put on: each line + or -, a tab, a label,
 a tab and the identity, putting the label on or taking it off. A line that
-makes no sense is passed over, and how many were is a second value."
-  (let ((table (make-hash-table :test 'equal :synchronized t)) (bad 0))
-    (dolist (line lines (values table bad))
-      (let* ((first (position #\Tab line))
-             (second (and first (position #\Tab line :start (1+ first))))
-             (label (and second (mailbox-clean-label (subseq line (1+ first) second))))
-             (identity (and second (subseq line (1+ second)))))
-        (if (and label (plusp (length identity)) (member (subseq line 0 first) '("+" "-") :test #'string=))
-            (let ((had (gethash identity table)))
-              (if (string= "+" line :end2 first)
-                  (setf (gethash identity table) (append (remove label had :test #'string=) (list label)))
-                  (let ((left (remove label had :test #'string=)))
-                    (if left (setf (gethash identity table) left) (remhash identity table)))))
-            (unless (and (plusp (length line)) (char= (char line 0) #\@))
-              (incf bad)))))))
+makes no sense is passed over, and how many were is a second value. Time
+grows with the lines, and with the log of the labels one message ends with."
+  (let ((put (make-hash-table :test 'equal)) (table (make-hash-table :test 'equal :synchronized t)) (bad 0))
+    ;; each label on each message against the number of the line that last put it on
+    (loop for line in lines
+          for number from 0
+          do (let* ((first (position #\Tab line))
+                    (second (and first (position #\Tab line :start (1+ first))))
+                    (label (and second (mailbox-clean-label (subseq line (1+ first) second))))
+                    (identity (and second (subseq line (1+ second)))))
+               (cond ((not (and label (plusp (length identity))
+                                (member (subseq line 0 first) '("+" "-") :test #'string=)))
+                      (unless (and (plusp (length line)) (char= (char line 0) #\@))
+                        (incf bad)))
+                     ((string= "+" line :end2 first) (setf (gethash (cons identity label) put) number))
+                     (t (remhash (cons identity label) put)))))
+    (maphash (lambda (key number) (push (cons number (cdr key)) (gethash (car key) table))) put)
+    (maphash (lambda (identity labels) (setf (gethash identity table) (mapcar #'cdr (sort labels #'< :key #'car))))
+             table)
+    (values table bad)))
 
 (defun mailbox-meta-text (meta)
   "The journal's line for META, a list of a mailbox's file name, path, size,

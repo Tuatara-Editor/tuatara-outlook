@@ -1600,6 +1600,26 @@ sum SUM."
           (is = (hash-table-count labels)
               (hash-table-count (outlook::mailbox-replay-labels (tuatara:state-journal-lines path)))))))))
 
+(define-test (outlook mailbox-replay-labels-order-and-speed)
+  ;; a label put on again moves to the end; one taken off goes, and a message left with none is not kept
+  (flet ((replay (&rest lines)
+           (outlook::mailbox-replay-labels
+            (mapcar (lambda (line) (substitute #\Tab #\| line)) lines))))
+    (let ((table (replay "+|a|X" "+|b|X" "+|c|X" "+|a|X" "-|b|X" "+|d|Y" "-|d|Y" "-|e|Z" "@meta" "nonsense")))
+      (is equal '("c" "a") (gethash "X" table))
+      (is eq nil (nth-value 1 (gethash "Y" table)))
+      (is eq nil (nth-value 1 (gethash "Z" table)))
+      (is = 1 (nth-value 1 (replay "+|a|X" "nonsense" "@meta")))))
+  ;; a file beside a mailbox with very many labels for one message is read in time that grows with its lines
+  (let* ((n 100000)
+         (lines (loop for i below n collect (format nil "+~cl~d~cX" #\Tab i #\Tab)))
+         (start (get-internal-real-time))
+         (table (outlook::mailbox-replay-labels lines)))
+    (true (< (- (get-internal-real-time) start) (* 5 internal-time-units-per-second)))
+    (is = n (length (gethash "X" table)))
+    (is string= "l0" (first (gethash "X" table)))
+    (is string= (format nil "l~d" (1- n)) (car (last (gethash "X" table))))))
+
 (define-test (outlook mailbox-labels-journal-mended-and-apart)
   (with-test-directory (dir)
     ;; a last line cut short by a crash: the next change starts on a line of its own
