@@ -1277,7 +1277,9 @@ and the subjects kept."
 (defun wait-for-mailbox-labels ()
   "Wait, a few seconds at most, till no mailbox's labels are being written."
   (let ((until (+ (get-internal-real-time) (* 10 internal-time-units-per-second))))
-    (loop while (and (some (lambda (job) (and (or (outlook::mailbox-labels-job-p job) (outlook::mailbox-labels-manager-job-p job))
+    (loop while (and (some (lambda (job) (and (or (tuatara.defaults::state-journal-job-p job)
+                                                  (tuatara.defaults::later-job-p job)
+                                                  (outlook::mailbox-labels-manager-job-p job))
                                               (tuatara.runtime:job-running-p job)))
                            tuatara.runtime:*jobs*)
                      (< (get-internal-real-time) until))
@@ -1397,10 +1399,65 @@ and the subjects kept."
           (has (mailbox-test-subject-line list "First") "kea, ruru"))
         (tuatara.buffer:kill-buffer list)))))
 
+(defun mailbox-labels-written-before (one two sum)
+  "A labels journal as outlook wrote it before its journals were Tuatara's
+\(made up): labels put on and taken off the messages ONE and TWO (one with no
+Message-ID), each an identity, and the line telling which mailbox it is, its
+sum SUM."
+  (format nil (format nil "~~{~~{~~a~~^~c~~}~~%~~}" #\Tab)
+          (list (list "+" "kea" one) (list "+" "tui" one) (list "-" "kea" one)
+                (list "@" "mailbox" "archive.pst" "/srv/mail/archive.pst" 1024 sum 3900000000)
+                (list "+" "ruru" two) (list "+" "kea" two))))
+
+(define-test (outlook mailbox-labels-written-before-still-read)
+  ;; a journal written before the journals were Tuatara's reads as it did, and what is written now reads the same
+  (let* ((name (format nil "written-before-~36r" (random (expt 2 40))))
+         (path (tuatara:path-join (outlook::mailbox-label-directory) name))
+         (one (format nil "Outlook Data File/Inbox~c<one@example.org>~c~a" #\Tab #\Tab
+                      (make-string 64 :initial-element #\a)))
+         (two (format nil "Outlook Data File/Sent Items~c~c~a" #\Tab #\Tab (make-string 64 :initial-element #\b)))
+         (sum (make-string 64 :initial-element #\c))
+         (text (mailbox-labels-written-before one two sum))
+         (meta (list "archive.pst" "/srv/mail/archive.pst" 1024 sum 3900000000)))
+    (unwind-protect
+         (progn
+           (alexandria:write-string-into-file text path)
+           (multiple-value-bind (table read kept) (outlook::mailbox-read-labels name)
+             (true kept)
+             (is equal '("tui") (gethash one table))
+             (is equal '("ruru" "kea") (gethash two table))
+             (is = 2 (hash-table-count table))
+             (is equal meta read))
+           ;; the journal written now is the one written before, to the octet
+           (let ((again (concatenate 'string path ".again")))
+             (unwind-protect
+                  (progn
+                    (tuatara:state-journal-append again (list (outlook::mailbox-label-line "+" "kea" one)
+                                                              (outlook::mailbox-label-line "+" "tui" one)))
+                    (tuatara:state-journal-change
+                     again (lambda (lines)
+                             (declare (ignore lines))
+                             (list (outlook::mailbox-label-line "-" "kea" one) (outlook::mailbox-meta-text meta))))
+                    (tuatara:state-journal-append again (list (outlook::mailbox-label-line "+" "ruru" two)
+                                                              (outlook::mailbox-label-line "+" "kea" two)))
+                    (is string= text (alexandria:read-file-into-string again)))
+               (tuatara:remove-file again)))
+           ;; grown long and written again shorter: the same labels, the line telling the mailbox kept
+           (tuatara:state-journal-append path (loop repeat 4
+                                                    collect (outlook::mailbox-label-line "+" "moa" one)
+                                                    collect (outlook::mailbox-label-line "-" "moa" one)))
+           (true (tuatara:state-journal-compact path #'outlook::mailbox-live-label-lines :slack 0))
+           (is = 4 (length (tuatara:state-journal-lines path)))
+           (multiple-value-bind (table read) (outlook::mailbox-read-labels name)
+             (is equal '("tui") (gethash one table))
+             (is equal '("ruru" "kea") (gethash two table))
+             (is equal meta read)))
+      (tuatara:remove-file path))))
+
 (defun mailbox-test-meta (sum)
   "What the journal of the mailbox SUM tells of the mailbox (MAILBOX-JOURNAL-META)."
   (outlook::mailbox-journal-meta
-   (outlook::mailbox-journal-lines (tuatara.io:path-join (outlook::mailbox-label-directory)
+   (tuatara:state-journal-lines (tuatara.io:path-join (outlook::mailbox-label-directory)
                                                          (outlook::mailbox-labels-name sum)))))
 
 (define-test (outlook mailbox-labels-journal-tells-its-mailbox)
@@ -1432,7 +1489,7 @@ and the subjects kept."
     ;; a journal from before the line existed still reads, and is given one when opened
     (let* ((sum (format nil "test~36r" (random (expt 2 40))))
            (path (tuatara.io:path-join (outlook::mailbox-label-directory) (outlook::mailbox-labels-name sum))))
-      (outlook::mailbox-append-lines path (list (outlook::mailbox-label-line "+" "old" "X")))
+      (tuatara:state-journal-append path (list (outlook::mailbox-label-line "+" "old" "X")))
       (false (mailbox-test-meta sum))
       (multiple-value-bind (list job) (mailbox-test-list (merge-pathnames "old/" dir) *mailbox-label-test-messages*
                                                          :sum sum)
@@ -1440,11 +1497,11 @@ and the subjects kept."
         (is string= "archive.pst" (first (mailbox-test-meta sum)))
         (tuatara.buffer:kill-buffer list))
       ;; written again shorter, the line stays
-      (outlook::mailbox-append-lines path (loop repeat 600 collect (outlook::mailbox-label-line "+" "old" "X")))
+      (tuatara:state-journal-append path (loop repeat 600 collect (outlook::mailbox-label-line "+" "old" "X")))
       (let ((meta (mailbox-test-meta sum)))
         (outlook::mailbox-read-labels (outlook::mailbox-labels-name sum))
         (is equal meta (mailbox-test-meta sum))
-        (true (< (length (outlook::mailbox-journal-lines path)) 10))))))
+        (true (< (length (tuatara:state-journal-lines path)) 10))))))
 
 (defun mailbox-test-label (job subject &rest labels)
   "Put LABELS on the message of the mailbox JOB read whose subject is SUBJECT."
@@ -1536,19 +1593,20 @@ and the subjects kept."
       (let ((path (tuatara.io:path-join (outlook::mailbox-label-directory) (outlook::mailbox-labels-name sum))))
         (dotimes (i 300)
           (tuatara.io:append-to-file path (format nil "+~cx~cA~%-~cx~cA~%" #\Tab #\Tab #\Tab #\Tab)))
-        (let ((before (length (outlook::mailbox-journal-lines path)))
+        (let ((before (length (tuatara:state-journal-lines path)))
               (labels (outlook::mailbox-read-labels (outlook::mailbox-labels-name sum))))
           (true (> before 600))
-          (true (< (length (outlook::mailbox-journal-lines path)) 20))
-          (is = (hash-table-count labels) (hash-table-count (outlook::mailbox-replay-labels (outlook::mailbox-journal-lines path)))))))))
+          (true (< (length (tuatara:state-journal-lines path)) 20))
+          (is = (hash-table-count labels)
+              (hash-table-count (outlook::mailbox-replay-labels (tuatara:state-journal-lines path)))))))))
 
 (define-test (outlook mailbox-labels-journal-mended-and-apart)
   (with-test-directory (dir)
     ;; a last line cut short by a crash: the next change starts on a line of its own
     (let ((path (namestring (merge-pathnames "journal" dir))))
       (tuatara.io:append-to-file path (format nil "+~ca~cX" #\Tab #\Tab))
-      (outlook::mailbox-append-lines path (list (outlook::mailbox-label-line "+" "b" "Y")))
-      (let ((table (outlook::mailbox-replay-labels (outlook::mailbox-journal-lines path))))
+      (tuatara:state-journal-append path (list (outlook::mailbox-label-line "+" "b" "Y")))
+      (let ((table (outlook::mailbox-replay-labels (tuatara:state-journal-lines path))))
         (is equal '("a") (gethash "X" table))
         (is equal '("b") (gethash "Y" table))))
     ;; read with deleted items or without: two journals, as when readpst's order differed
@@ -1559,8 +1617,8 @@ and the subjects kept."
   ;; a journal short enough to keep as it is is read once
   (let ((path (tuatara:path-join (outlook::mailbox-label-directory) "read-once-test")))
     (unwind-protect
-         (progn (outlook::mailbox-append-lines path (list (outlook::mailbox-label-line "+" "a" "X")))
-                (multiple-value-bind (table calls) (counting-calls (outlook::mailbox-journal-lines)
+         (progn (tuatara:state-journal-append path (list (outlook::mailbox-label-line "+" "a" "X")))
+                (multiple-value-bind (table calls) (counting-calls (tuatara.defaults::state-journal-lines)
                                                      (outlook::mailbox-read-labels "read-once-test"))
                   (is equal '("a") (gethash "X" table))
                   (is = 1 calls)))
@@ -4056,24 +4114,29 @@ then wait for the labels job they start and take it in."
           (false (search (subseq sum 0 8) (tuatara.buffer:buffer-string manager)))
           (let ((path (namestring (merge-pathnames "two/archive.pst" dir))))
             (is equal path (second (outlook::mailbox-journal-meta
-                                    (outlook::mailbox-journal-lines
+                                    (tuatara:state-journal-lines
                                      (tuatara.io:path-join (outlook::mailbox-label-directory)
                                                            (outlook::mailbox-labels-name other)))))))
           (tuatara.buffer:kill-buffer manager)
           (tuatara.buffer:kill-buffer list))))))
 
+(defun manager-test-hold-journal (journal seconds)
+  "Hold the lock of the labels journal named JOURNAL for SECONDS on a thread of
+its own, as another session writing it does; returns once it is held."
+  (let ((path (tuatara.io:path-join (outlook::mailbox-label-directory) journal)) (held (sb-thread:make-semaphore)))
+    (sb-thread:make-thread (lambda ()
+                             (tuatara.io:call-with-state-lock
+                              path (lambda () (sb-thread:signal-semaphore held) (sleep seconds)) :wait 5))
+                           :name "tuatara test lock")
+    (sb-thread:wait-on-semaphore held)))
+
 (defun manager-test-slow-writer (list job journal seconds)
-  "Make the mailbox JOB of LIST have a job keeping labels that ends after
-SECONDS, having added a line to the journal named JOURNAL as such a job does."
-  (setf (outlook::mailbox-job-labels-writer job)
-        (tuatara.runtime:start-job-thread
-         (outlook::make-mailbox-labels-job list journal nil)
-         (lambda (writer)
-           (declare (ignore writer))
-           (sleep seconds)
-           (let ((path (tuatara.io:path-join (outlook::mailbox-label-directory) journal)))
-             (outlook::mailbox-append-lines path (list (outlook::mailbox-label-line "+" "late" "X")))))
-         :name "tuatara test writer")))
+  "Have the labels of the mailbox JOB of LIST being kept for SECONDS: a write
+adding a line to the journal named JOURNAL waits that long for its lock."
+  (declare (ignore job))
+  (manager-test-hold-journal journal seconds)
+  (tuatara:keep-state-journal-lines (tuatara.io:path-join (outlook::mailbox-label-directory) journal)
+                                    (list (outlook::mailbox-label-line "+" "late" "X")) :buffer list))
 
 (define-test (outlook label-manager-waits-for-writers-before-forgetting)
   (with-test-directory (dir)
@@ -4082,10 +4145,10 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
         (let ((manager (manager-test-open))
               (file (tuatara.io:path-join (outlook::mailbox-label-directory) journal)))
           ;; lines not yet kept are dropped, and a writer under way ends before the journal goes
-          (setf (outlook::mailbox-job-labels-pending job) (list (outlook::mailbox-label-line "+" "pending" "X")))
           (manager-test-slow-writer list job journal 0.5)
+          (tuatara:keep-state-journal-lines file (list (outlook::mailbox-label-line "+" "pending" "X")))
           (manager-test-keys manager (manager-test-go manager sum nil) "C-c f y e s RET")
-          (false (outlook::mailbox-job-labels-pending job))
+          (true (tuatara:state-journal-settled file))
           (false (probe-file file))
           (tuatara.buffer:kill-buffer manager)
           (tuatara.buffer:kill-buffer list))))))
@@ -4109,7 +4172,7 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
           (is equal '("mgrzeta" "mgrkea") (outlook::mailbox-item-labels job first))
           ;; and shown once they are
           (let ((until (+ (get-internal-real-time) (* 5 internal-time-units-per-second))))
-            (loop while (and (tuatara.runtime:job-running-p (outlook::mailbox-job-labels-writer job))
+            (loop while (and (not (tuatara:state-journal-settled (outlook::mailbox-labels-path job)))
                              (< (get-internal-real-time) until))
                   do (sleep 0.01)))
           (manager-test-keys manager (lambda () (outlook::mailbox-labels-start manager "reading" nil)))
@@ -4228,9 +4291,11 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
     (let* ((sum (manager-test-sum)) (journal (outlook::mailbox-labels-name sum)))
       (multiple-value-bind (list job) (manager-test-mailbox dir "one/" sum *manager-test-labelled*)
         (let ((manager (manager-test-open)) (release (sb-thread:make-semaphore))
-              (line (format nil "+~cpending~cX~cY~cZ~%" #\Tab #\Tab #\Tab #\Tab)))
+              (line (format nil "+~cpending~cX~cY~cZ" #\Tab #\Tab #\Tab #\Tab)))
           ;; with a job under way, D says to wait and the lines not yet kept stay
-          (setf (outlook::mailbox-job-labels-pending job) (list line))
+          (manager-test-slow-writer list job journal 0.5)
+          (tuatara:keep-state-journal-lines (tuatara.io:path-join (outlook::mailbox-label-directory) journal)
+                                            (list line))
           (outlook::mailbox-labels-start manager "working" (lambda () (sb-thread:wait-on-semaphore release) nil))
           (tuatara.tests::run-keys
            (list (lambda () (tuatara:show-buffer manager)) (manager-test-go manager sum nil)
@@ -4238,9 +4303,11 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
                  (lambda () (sb-thread:signal-semaphore release))
                  #'wait-for-mailbox-labels :tick)
            :width 140 :height 40)
-          (is equal (list line) (outlook::mailbox-job-labels-pending job))
-          (true (probe-file (tuatara.io:path-join (outlook::mailbox-label-directory) journal)))
-          (setf (outlook::mailbox-job-labels-pending job) nil)
+          (wait-for-mailbox-labels)
+          (true (member (string-right-trim '(#\Newline) line)
+                        (tuatara:state-journal-lines (tuatara.io:path-join (outlook::mailbox-label-directory) journal))
+                        :test #'string=)
+                "kept, not dropped")
           ;; no label is put on a mailbox while its labels are being forgotten
           (let ((outlook::*mailbox-labels-forgetting* (list journal)))
             (tuatara.tests::run-keys
@@ -4319,26 +4386,29 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
                                                                         "-" label identity)))))
           (manager-test-refresh manager)
           (let ((empty (outlook::mailbox-read-label-set (outlook::mailbox-labels-name sum) 0)))
-            (has (outlook::mailbox-export-labels empty out) "no labels to write")
+            (has (outlook::mailbox-export-labels manager empty out) "no labels to write")
             (false (probe-file out))))
         (tuatara.buffer:kill-buffer manager)))))
 
 (define-test (outlook label-manager-lets-go-of-a-mailbox-forgotten)
+  ;; kept from labelling while its journal is being deleted, let go once it is gone, and the manager says to wait
   (with-test-directory (dir)
-    (let* ((sum (manager-test-sum)) (journal (outlook::mailbox-labels-name sum)) (release (sb-thread:make-semaphore)))
+    (let* ((sum (manager-test-sum)) (journal (outlook::mailbox-labels-name sum)) (during nil) (said nil))
       (tuatara.buffer:kill-buffer (manager-test-mailbox dir "one/" sum *manager-test-labelled*))
       (let ((manager (manager-test-open)))
-        ;; not kept from labelling when the job is refused
-        (outlook::mailbox-labels-start manager "working" (lambda () (sb-thread:wait-on-semaphore release) nil))
-        (outlook::mailbox-labels-start manager "forgetting" nil :forgetting journal)
+        (manager-test-hold-journal journal 0.5)
+        (with-messages-said (messages)
+          (manager-test-keys manager (manager-test-go manager sum nil) "C-c f y e s RET"
+                             (lambda () (setf during (and (member journal outlook::*mailbox-labels-forgetting*
+                                                                  :test #'string=)
+                                                          t)))
+                             (lambda () (outlook::mailbox-labels-free-p manager))
+                             #'wait-for-mailbox-labels :tick)
+          (setf said (messages)))
+        (true during)
+        (true (search "being forgotten" said) "~a" said)
         (false (member journal outlook::*mailbox-labels-forgetting* :test #'string=))
-        (sb-thread:signal-semaphore release)
-        (manager-test-keys manager)
-        ;; kept while the job is under way, let go once it is taken in, whatever its action did
-        (outlook::mailbox-labels-start manager "forgetting" (lambda () nil) :forgetting journal)
-        (true (member journal outlook::*mailbox-labels-forgetting* :test #'string=))
-        (manager-test-keys manager)
-        (false (member journal outlook::*mailbox-labels-forgetting* :test #'string=))
+        (false (probe-file (tuatara.io:path-join (outlook::mailbox-label-directory) journal)))
         (tuatara.buffer:kill-buffer manager)))))
 
 (define-test (outlook commands-and-modes-carry-the-package-name)
@@ -4497,7 +4567,7 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
 
 (define-test (outlook readers-documented)
   ;; the readers of a record carry the documentation of their slots
-  (true (search "the labels journal" (documentation 'outlook::mailbox-labels-job-journal 'function)))
+  (true (search "the labels journal" (documentation 'outlook::mailbox-job-labels-name 'function)))
   (true (search "first sector" (documentation 'outlook::cfb-entry-start 'function))))
 
 (define-test (outlook parameter-part-numbers-bounded)
@@ -4563,23 +4633,6 @@ SECONDS, having added a line to the journal named JOURNAL as such a job does."
           (is = 2 (length (remove-duplicates (mapcar #'first listed) :test #'string=)) "~s" listed)
           (true (every (lambda (row) (uiop:string-prefix-p "Orphans/Inbox" (first row))) listed) "~s" listed))
         (tuatara.buffer:kill-buffer list)))))
-
-(define-test (outlook journal-append-reads-last-octet)
-  ;; a line added to a labels journal reads only its last octet, never the whole journal, and still begins a line
-  (with-test-directory (dir)
-    (let ((path (namestring (merge-pathnames "journal" dir)))
-          (read-whole 0))
-      (sb-int:encapsulate 'tuatara:file-text 'count-read
-                          (lambda (function &rest arguments) (incf read-whole) (apply function arguments)))
-      (unwind-protect
-           (progn
-             (outlook::mailbox-append-lines path (list (format nil "one~%")))
-             (alexandria:write-string-into-file "cut short" path :if-exists :append)
-             (outlook::mailbox-append-lines path (list (format nil "two~%")))
-             (outlook::mailbox-append-lines path (list (format nil "three~%"))))
-        (sb-int:unencapsulate 'tuatara:file-text 'count-read))
-      (is = 0 read-whole)
-      (is string= (format nil "one~%cut short~%two~%three~%") (alexandria:read-file-into-string path)))))
 
 ;;; Messages of a mailbox parsed shut in, and what the editor reads of them
 
@@ -4745,7 +4798,7 @@ the editor, its index INDEX (keys and values, as JSON-OBJECT takes them) and no 
 (define-test (outlook mailbox-label-lines-whole)
   ;; a label's journal line is one line whatever the identity holds
   (let ((line (outlook::mailbox-label-line "+" (format nil "a~%b") (format nil "f~c~%@x~c~a" #\Tab #\Tab (test-sum)))))
-    (is = 1 (count #\Newline line))
+    (is = 0 (count #\Newline line))
     (is = 4 (count #\Tab line) "~s" line))
   ;; opened from the label manager: a mailbox the package read and keeps in its cache, listed as a mailbox;
   ;; any other path the journal names refused
@@ -4956,3 +5009,178 @@ the editor, its index INDEX (keys and values, as JSON-OBJECT takes them) and no 
       (outlook::mail-read-earlier mail (list (cons path "Early")))
       (is = 1 (outlook::mail-earlier-unread mail))
       (has (tuatara:pieces-text (outlook::mail-pieces mail)) "1 earlier message could not be read"))))
+
+;;; Labels from a file beside the mailbox
+
+(defun beside-test-item (job subject)
+  "The message of the mailbox JOB read whose subject is SUBJECT."
+  (find subject (loop for (nil . items) in (outlook::mailbox-job-folders job) append items)
+        :key #'outlook::mailbox-item-subject :test #'equal))
+
+(defun beside-test-again (dir)
+  "Take away what the test mailbox of DIR was read into, so that it can be read again."
+  (uiop:delete-directory-tree (merge-pathnames "out/" dir) :validate t :if-does-not-exist :ignore))
+
+(defun beside-test-identity (dir sum subject)
+  "The identity of the message SUBJECT of the test mailbox of DIR, as a reading of it gives it."
+  (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages* :sum sum)
+    (prog1 (outlook::mailbox-item-identity (beside-test-item job subject))
+      (tuatara.buffer:kill-buffer list)
+      (beside-test-again dir))))
+
+(defun beside-test-file (dir sum lines)
+  "Write beside the test mailbox of DIR a file of labels for the mailbox SUM holding LINES; its path."
+  (let ((path (namestring (merge-pathnames "archive.pst.labels" dir))))
+    (alexandria:write-string-into-file
+     (tuatara:copied-out-text "# tuatara-outlook-labels 1"
+                              (list (cons "sha256" sum) (cons "file" "archive.pst")
+                                    (cons "deleted-items" (if tuatara-user:*outlook-include-deleted* "yes" "no")))
+                              lines)
+     path :if-exists :supersede)
+    path))
+
+(defun beside-test-entries (dir)
+  "What DIR holds, to tell nothing was written there: each name, size and time of change."
+  (sort (loop for entry in (tuatara.io:directory-entries (namestring dir))
+              collect (list (first entry) (third entry)
+                            (ignore-errors (file-write-date (merge-pathnames (first entry) dir)))))
+        #'string< :key #'first))
+
+(define-test (outlook labels-read-from-beside-the-mailbox)
+  ;; a file of labels beside the mailbox is read when none are kept, as data, and nothing is written beside it
+  (with-test-directory (dir)
+    (let* ((sum (manager-test-sum))
+           (first (beside-test-identity dir sum "First"))
+           (beside (beside-test-file dir sum (list (outlook::mailbox-label-line "+" "beside" first) "nonsense"))))
+      (declare (ignore beside))
+      (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages* :sum sum)
+        (let ((before (beside-test-entries dir)))
+          (is equal '("beside") (outlook::mailbox-item-labels job (beside-test-item job "First")))
+          (is eq :beside (outlook::mailbox-job-labels-source job))
+          (true (find-if (lambda (note) (search "beside the mailbox" note)) (outlook::mailbox-job-notes job)))
+          (true (find-if (lambda (note) (search "1 line passed over" note)) (outlook::mailbox-job-notes job)))
+          ;; the first change keeps the labels from beside the mailbox, written to the state directory alone
+          (outlook::mailbox-relabel job (list (beside-test-item job "Third")) (lambda (had) (append had '("kept"))))
+          (wait-for-mailbox-labels)
+          (is equal before (beside-test-entries dir) "nothing written beside the mailbox"))
+        (tuatara.buffer:kill-buffer list))
+      (delete-file (merge-pathnames "archive.pst.labels" dir))
+      (beside-test-again dir)
+      (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages* :sum sum)
+        (is eq :state (outlook::mailbox-job-labels-source job))
+        (is equal '("beside") (outlook::mailbox-item-labels job (beside-test-item job "First")))
+        (is equal '("kept") (outlook::mailbox-item-labels job (beside-test-item job "Third")))
+        (tuatara.buffer:kill-buffer list)))))
+
+(define-test (outlook labels-beside-a-link-fifo-or-directory-refused)
+  (with-test-directory (dir)
+    (let* ((sum (manager-test-sum))
+           (first (beside-test-identity dir sum "First"))
+           (real (beside-test-file dir sum (list (outlook::mailbox-label-line "+" "beside" first))))
+           (beside (namestring (merge-pathnames "archive.pst.labels" dir)))
+           (elsewhere (namestring (merge-pathnames "elsewhere.labels" dir))))
+      (rename-file real elsewhere)
+      (dolist (make (list (lambda () (sb-posix:symlink elsewhere beside))
+                          (lambda () (sb-posix:mkfifo beside #o600))
+                          (lambda () (ensure-directories-exist (concatenate 'string beside "/")))))
+        (funcall make)
+        (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages* :sum sum)
+          (false (outlook::mailbox-item-labels job (beside-test-item job "First")))
+          (false (outlook::mailbox-job-labels-source job))
+          (true (find-if (lambda (note) (search "not read" note)) (outlook::mailbox-job-notes job))
+                "~s" (outlook::mailbox-job-notes job))
+          (tuatara.buffer:kill-buffer list))
+        (beside-test-again dir)
+        (if (eq :directory (tuatara.io:path-kind beside :follow nil))
+            (uiop:delete-empty-directory (concatenate 'string beside "/"))
+            (delete-file beside))))))
+
+(define-test (outlook labels-from-beside-kept-when-the-first-write-fails)
+  (with-test-directory (dir)
+    (let* ((sum (manager-test-sum))
+           (first (beside-test-identity dir sum "First")))
+      (beside-test-file dir sum (list (outlook::mailbox-label-line "+" "beside" first)))
+      (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages* :sum sum)
+        (let ((journal (outlook::mailbox-labels-path job)))
+          (tuatara.io:call-with-state-lock
+           journal (lambda ()
+                     (let ((tuatara.defaults::*state-journal-lock-wait* 0.2))
+                       (outlook::mailbox-relabel job (list (beside-test-item job "Second"))
+                                                 (lambda (had) (append had '("lost?"))))
+                       (wait-for-mailbox-labels)
+                       ;; the failed write taken in, as the editor takes it in
+                       (loop repeat 20 do (tuatara.runtime:take-in-jobs) (sleep 0.01)))))
+          (outlook::mailbox-relabel job (list (beside-test-item job "Third")) (lambda (had) (append had '("kept"))))
+          (wait-for-mailbox-labels)
+          (loop repeat 300 until (tuatara:state-journal-settled journal) do (sleep 0.01) (tuatara.runtime:take-in-jobs))
+          (let ((table (outlook::mailbox-replay-labels (tuatara:state-journal-lines journal))))
+            (is equal '("beside") (gethash first table))
+            (is equal '("lost?") (gethash (outlook::mailbox-item-identity (beside-test-item job "Second")) table))
+            (is equal '("kept") (gethash (outlook::mailbox-item-identity (beside-test-item job "Third")) table))))
+        (tuatara.buffer:kill-buffer list)))))
+
+(define-test (outlook labels-from-beside-kept-when-a-change-follows-a-failed-write-at-once)
+  ;; the first write after labels from beside the mailbox fails, and the next change is asked for before that
+  ;; failure is taken in: it writes them all, so none is lost
+  (with-test-directory (dir)
+    (let* ((sum (manager-test-sum))
+           (first (beside-test-identity dir sum "First")))
+      (beside-test-file dir sum (list (outlook::mailbox-label-line "+" "beside" first)))
+      (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages* :sum sum)
+        (let ((journal (outlook::mailbox-labels-path job)))
+          (tuatara.io:call-with-state-lock
+           journal (lambda ()
+                     (let ((tuatara.defaults::*state-journal-lock-wait* 0.2))
+                       (outlook::mailbox-relabel job (list (beside-test-item job "Second"))
+                                                 (lambda (had) (append had '("lost?"))))
+                       ;; the write has failed, but the failure is not taken in
+                       (wait-for-mailbox-labels))))
+          (outlook::mailbox-relabel job (list (beside-test-item job "Third")) (lambda (had) (append had '("kept"))))
+          (loop repeat 300 until (tuatara:state-journal-settled journal) do (sleep 0.01) (tuatara.runtime:take-in-jobs))
+          (let ((table (outlook::mailbox-replay-labels (tuatara:state-journal-lines journal))))
+            (is equal '("beside") (gethash first table))
+            (is equal '("lost?") (gethash (outlook::mailbox-item-identity (beside-test-item job "Second")) table))
+            (is equal '("kept") (gethash (outlook::mailbox-item-identity (beside-test-item job "Third")) table))))
+        (tuatara.buffer:kill-buffer list)))))
+
+(define-test (outlook label-manager-says-labels-come-from-beside)
+  (with-test-directory (dir)
+    (let* ((sum (manager-test-sum))
+           (first (beside-test-identity dir sum "First")))
+      (beside-test-file dir sum (list (outlook::mailbox-label-line "+" "beside" first)))
+      (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages* :sum sum)
+        (declare (ignore job))
+        (push list outlook::*mailboxes*)
+        (let ((manager (manager-test-open)))
+          (true (search "archive.pst.labels beside the mailbox" (tuatara.buffer:buffer-string manager)))
+          (tuatara.buffer:kill-buffer manager))
+        (tuatara.buffer:kill-buffer list)))))
+
+(define-test (outlook labels-copied-out-anywhere-but-evidence)
+  ;; a file of labels may be written beside the mailbox, where it is read back; never in a directory set as evidence
+  (with-test-directory (dir)
+    (let* ((sum (manager-test-sum)) (evidence (namestring (ensure-directories-exist (merge-pathnames "ev/" dir))))
+           (said '()) (was tuatara-user:*evidence-directories*))
+      (multiple-value-bind (list job) (manager-test-mailbox dir "one/" sum *manager-test-labelled*)
+        (declare (ignore job))
+        (let ((manager (manager-test-open)))
+          (let ((set (outlook::mailbox-label-set-named (outlook::mailbox-labels-name sum))))
+            (sb-int:encapsulate 'tuatara:message 'said
+                                (lambda (function control &rest arguments)
+                                  (push (apply #'format nil control arguments) said)
+                                  (apply function control arguments)))
+            (setf tuatara-user:*evidence-directories* (list evidence))
+            (unwind-protect
+                 (progn
+                   (outlook::mailbox-export-labels manager set
+                                                   (namestring (merge-pathnames "one/archive.pst.labels" dir)))
+                   (outlook::mailbox-export-labels manager set (concatenate 'string evidence "labels"))
+                   (loop repeat 500 while (tuatara.runtime:jobs-of manager)
+                         do (sleep 0.01) (tuatara.runtime:take-in-jobs)))
+              (setf tuatara-user:*evidence-directories* was)
+              (sb-int:unencapsulate 'tuatara:message 'said)))
+          (true (probe-file (merge-pathnames "one/archive.pst.labels" dir)))
+          (is equal '() (tuatara.io:directory-entries evidence))
+          (true (find-if (lambda (words) (search "nothing written" words)) said) "~s" said)
+          (tuatara.buffer:kill-buffer manager))
+        (tuatara.buffer:kill-buffer list)))))

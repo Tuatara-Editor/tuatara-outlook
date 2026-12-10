@@ -48,12 +48,6 @@ and SIZE the octets the journal takes."
   (messages nil :documentation "How many messages carry any label.")
   (size nil :documentation "The octets the journal takes."))
 
-(defun mailbox-sum-p (text)
-  "True when TEXT is a SHA-256 sum as the journals are named by: exactly 64
-lowercase hexadecimal digits."
-  (and (stringp text) (= 64 (length text)) (every (lambda (c) (digit-char-p c 16)) text)
-       (string= text (string-downcase text))))
-
 (defun mailbox-journal-sum (name)
   "The SHA-256 sum of the mailbox whose labels the journal named NAME keeps."
   (subseq name 0 (or (search *mailbox-with-deleted-ending* name) (length name))))
@@ -64,12 +58,12 @@ sum (MAILBOX-SUM-P), with the ending of deleted items read or without. Lock
 files, files being written again and the names file earlier versions kept are
 not."
   (let ((sum (mailbox-journal-sum name)))
-    (and (mailbox-sum-p sum)
+    (and (sha256-hex-p sum)
          (or (string= name sum) (string= name (mailbox-labels-name sum t))))))
 
 (defun mailbox-read-label-set (name size)
   "The labels the journal NAME of SIZE octets leaves, as a MAILBOX-LABEL-SET."
-  (let* ((lines (mailbox-journal-lines (path-join (mailbox-label-directory) name)))
+  (let* ((lines (state-journal-lines (path-join (mailbox-label-directory) name)))
          (table (mailbox-replay-labels lines))
          (counts (make-hash-table :test 'equal)))
     (loop for labels being the hash-values of table
@@ -99,27 +93,22 @@ in the background since the label manager was last opened.")
 
 (define-record (mailbox-labels-manager-job (:include job)
                                        (:constructor make-mailbox-labels-manager-job
-                                        (buffer words action lists &optional forgetting))
+                                        (buffer words action lists))
                                        (:copier nil))
   "Work for the label manager in BUFFER, in the background: ACTION, a function
 of no arguments or NIL, changes labels and gives the words to say of it (an
 error it signals is said, the rest still done); then the journals are read
 again (SETS) and each mailbox's file looked for. LISTS are the lists of
 mailboxes open as they were when the job began (MAILBOX-OPEN-LISTS), whose
-labels are read again (TABLES, each (BUFFER JOURNAL TABLE IDLE WRITER)). WORDS
-say what is being done, RESULT what the action said. FORGETTING is the journal
-the job forgets, if it does (*MAILBOX-LABELS-FORGETTING*), let go of when the
-job is taken in, however it ended."
+labels are read again (TABLES, each (BUFFER JOURNAL TABLE SETTLED)). WORDS say
+what is being done, RESULT what the action said."
   (words nil :documentation "What MAILBOX-LABELS-MANAGER-JOB is doing, in words.")
   (action nil
           :documentation "A function of no arguments, or NIL, that changes labels and gives the words to say of it.")
   (lists nil :documentation "The lists of mailboxes open as they were when the job began (MAILBOX-OPEN-LISTS).")
   (sets nil :documentation "The journals read again once the action is done.")
-  (tables nil :documentation "The labels of the open lists read again, each (BUFFER JOURNAL TABLE IDLE WRITER).")
-  (result nil :documentation "What the action said.")
-  (forgetting nil
-              :documentation "The journal the job lets go of when it is taken in, however it ended
-\(*MAILBOX-LABELS-FORGETTING*), or NIL."))
+  (tables nil :documentation "The labels of the open lists read again, each (BUFFER JOURNAL TABLE SETTLED).")
+  (result nil :documentation "What the action said."))
 
 (define-job-words mailbox-labels-manager-job
   :doing (mailbox-labels-manager-job-words job)
@@ -129,19 +118,12 @@ job is taken in, however it ended."
 
 (defun mailbox-open-lists ()
   "The lists of mailboxes open in this session whose labels are kept, each
-\(BUFFER JOURNAL IDLE WRITER): IDLE true when none of its changes waits to be
-kept or is being kept, WRITER the job that last kept some."
+\(BUFFER JOURNAL SETTLED): SETTLED what STATE-JOURNAL-SETTLED says of its
+journal, NIL while changes wait to be kept or are being kept."
   (loop for buffer in *mailboxes*
         for job = (and (live-buffer-p buffer) (buffer-local buffer 'mailbox-job))
         when (and job (mailbox-job-labels-name job))
-          collect (list buffer (mailbox-job-labels-name job) (mailbox-list-idle-p job)
-                        (mailbox-job-labels-writer job))))
-
-(defun mailbox-list-idle-p (job)
-  "True when no change to the labels of JOB, a mailbox read, waits to be kept or
-is being kept."
-  (and (null (mailbox-job-labels-pending job))
-       (not (and (mailbox-job-labels-writer job) (job-running-p (mailbox-job-labels-writer job))))))
+          collect (list buffer (mailbox-job-labels-name job) (state-journal-settled (mailbox-labels-path job)))))
 
 (defun mailbox-labels-manager-work (job)
   "Do JOB's action, then read the journals again, look for each mailbox's file
@@ -158,25 +140,23 @@ and read the labels of the mailboxes open again."
         (when (and path (plusp (length path)) (not (gethash path *mailbox-label-files*)))
           (setf (gethash path *mailbox-label-files*) (if (ignore-errors (path-stamp path)) :there :gone))))))
   (setf (mailbox-labels-manager-job-tables job)
-        (loop for (buffer journal idle writer) in (mailbox-labels-manager-job-lists job)
-              collect (list buffer journal (mailbox-read-labels journal) idle writer))))
+        (loop for (buffer journal settled) in (mailbox-labels-manager-job-lists job)
+              collect (list buffer journal (mailbox-read-labels journal) settled))))
 
 (defmethod job-take-in ((job mailbox-labels-manager-job))
   "Show what the job found: the label manager again, the labels of the mailboxes
 open as they are now, except those still being written, and what the action
 said."
-  (let ((journal (mailbox-labels-manager-job-forgetting job)))
-    (when journal
-      (setf *mailbox-labels-forgetting* (remove journal *mailbox-labels-forgetting* :test #'string=))))
   (if (not (eq (job-status job) :done))
       (message "The labels were not read: ~a~@[ (done: ~a)~]" (ignore-errors (job-ending-words job))
                (mailbox-labels-manager-job-result job))
       (progn
         (setf *mailbox-label-sets* (mailbox-labels-manager-job-sets job))
-        (loop for (buffer journal table idle writer) in (mailbox-labels-manager-job-tables job)
+        ;; a list whose labels were written meanwhile, or are being written, keeps its own
+        (loop for (buffer journal table settled) in (mailbox-labels-manager-job-tables job)
               for mailbox = (and (live-buffer-p buffer) (buffer-local buffer 'mailbox-job))
-              when (and mailbox idle (equal (mailbox-job-labels-name mailbox) journal)
-                        (mailbox-list-idle-p mailbox) (eq writer (mailbox-job-labels-writer mailbox)))
+              when (and mailbox settled (equal (mailbox-job-labels-name mailbox) journal)
+                        (eql settled (state-journal-settled (mailbox-labels-path mailbox))))
                 do (setf (mailbox-job-labels mailbox) table)
                    (mailbox-render buffer mailbox :keep)
                    (mailbox-refilter-labels buffer))
@@ -193,20 +173,18 @@ said."
   "True when nothing is being done for the label manager LIST; otherwise say
 what is, and say so while the labels are still being read for the first time."
   (let ((working (mailbox-labels-working list)))
-    (when working (message "Wait: ~a" (mailbox-labels-manager-job-words working)))
-    (null working)))
+    (cond (working (message "Wait: ~a" (mailbox-labels-manager-job-words working)) nil)
+          (*mailbox-labels-forgetting* (message "Wait: the labels of a mailbox are being forgotten") nil)
+          (t t))))
 
-(defun mailbox-labels-start (list words action &key forgetting)
+(defun mailbox-labels-start (list words action)
   "Have ACTION, a function of no arguments that changes labels and gives the
 words to say of it (or NIL), done in the background for the label manager
-LIST, WORDS saying what is being done in the meantime. FORGETTING, the name of
-the journal the action deletes, is kept from being labelled (*MAILBOX-LABELS-
-FORGETTING*) from when the job has started till it is taken in. Returns true,
-or false, said, when something is being done already."
+LIST, WORDS saying what is being done in the meantime. Returns true, or false,
+said, when something is being done already."
   (when (mailbox-labels-free-p list)
-    (start-job-thread (make-mailbox-labels-manager-job list words action (mailbox-open-lists) forgetting)
+    (start-job-thread (make-mailbox-labels-manager-job list words action (mailbox-open-lists))
                       #'mailbox-labels-manager-work :name "tuatara mailbox labels manager")
-    (when forgetting (push forgetting *mailbox-labels-forgetting*))
     (mailbox-labels-render list :keep)
     t))
 
@@ -236,6 +214,22 @@ how many messages, and when they last changed."
   (format nil "Labels are kept in ~a (~a)" (abbreviated-path (mailbox-label-directory))
           (substitute-command-keys "\\[outlook-label-manager]")))
 
+(defun mailbox-beside-words ()
+  "What the label manager says of the mailboxes open whose labels come from
+the file of labels beside the mailbox, read only, not from the state
+directory: a line for each, or the empty string."
+  (format nil "~{~a~%~}~:[~;~%~]"
+          (loop for buffer in *mailboxes*
+                for job = (and (live-buffer-p buffer) (buffer-local buffer 'mailbox-job))
+                when (and job (eq (mailbox-job-labels-source job) :beside))
+                  collect (format nil "~a: labels from ~a beside the mailbox, read only, till they are changed"
+                                  (native-file-name (mailbox-job-path job))
+                                  (native-file-name (mailbox-beside-path (mailbox-job-path job)))))
+          (some (lambda (buffer)
+                  (let ((job (and (live-buffer-p buffer) (buffer-local buffer 'mailbox-job))))
+                    (and job (eq (mailbox-job-labels-source job) :beside))))
+                *mailboxes*)))
+
 (defun mailbox-labels-render (list &optional (point :first))
   "Fill LIST, the label manager, with a section for each mailbox that has
 labels (*MAILBOX-LABEL-SETS*, as the last job read them), a line under it for
@@ -260,7 +254,8 @@ each label, their marks kept. A job under way is said in the heading."
                                               \\[outlook-labels-forget] forgets a mailbox's labels, ~
                                               \\[outlook-labels-export] and \\[outlook-labels-import] copy them out ~
                                               and in."
-                                         (mailbox-labels-place-words)))))))
+                                         (mailbox-labels-place-words)))))
+                       (mailbox-beside-words)))
          (first-line (+ 2 (count #\Newline (pieces-text before)))))
     (render-table-list
      list '(("Label" :width 40) ("Messages" :width 8 :right t))
@@ -309,20 +304,17 @@ line telling when the labels changed (MAILBOX-META-TEXT), NAME the mailbox's
 file name when the journal tells none. Returns how many lines CHANGE gave, or
 NIL when the lock was not had in a few seconds. It waits for the lock, so it
 is called in the background."
-  (let ((path (path-join (mailbox-label-directory) journal)))
-    (call-with-state-lock
-     path
-     (lambda ()
-       (let* ((lines (mailbox-journal-lines path))
-              (new (funcall change (mailbox-replay-labels lines)))
-              (meta (mailbox-journal-meta lines)))
-         (when new
-           (mailbox-append-lines
-            path (append new (list (mailbox-meta-text (list (or (first meta) name "") (or (second meta) "")
-                                                            (or (third meta) 0) (mailbox-journal-sum journal)
-                                                            (get-universal-time)))))))
-         (length new)))
-     :wait 5)))
+  (let ((count 0))
+    (and (state-journal-change
+          (path-join (mailbox-label-directory) journal)
+          (lambda (lines)
+            (let ((new (funcall change (mailbox-replay-labels lines)))
+                  (meta (mailbox-journal-meta lines)))
+              (setf count (length new))
+              (and new (append new (list (mailbox-meta-text (list (or (first meta) name "") (or (second meta) "")
+                                                                  (or (third meta) 0) (mailbox-journal-sum journal)
+                                                                  (get-universal-time)))))))))
+         count)))
 
 (defun mailbox-rename-label-lines (table old new)
   "The journal lines that rename the label OLD to NEW on every message of
@@ -481,15 +473,6 @@ their mailboxes, after asking; done in the background."
                                     0)))
            (format nil "Taken off ~:d message~:p" count)))))))
 
-(defun mailbox-forget-labels (journal writers)
-  "Delete the journal named JOURNAL while holding its lock, once WRITERS, the
-jobs keeping labels of mailboxes open that use it, have ended (a few seconds
-at most). The lock file stays, for the sessions that may be waiting for it.
-Returns true when the journal is gone."
-  (wait-until (lambda () (notany #'job-running-p writers)) 5 :interval 1/20)
-  (let ((path (path-join (mailbox-label-directory) journal)))
-    (call-with-state-lock path (lambda () (remove-file path) t) :wait 5)))
-
 (define-command outlook-labels-forget (:cursors :once)
   "Forget every label of the mailbox the current line is in, after saying how
 many labels and messages that is: its journal is deleted, and the mailbox
@@ -505,39 +488,39 @@ It is done in the background."
                             (length (mailbox-label-set-labels set)) (mailbox-label-set-messages set))
                     :details (format nil "Of ~a~:[~;, deleted items among them~]."
                                      (mailbox-label-set-title set) (mailbox-label-set-deleted set))))
-          (let ((writers '()))
-            (loop for (buffer name nil writer) in (mailbox-open-lists)
-                  when (string= name journal)
-                    do (setf (mailbox-job-labels-pending (buffer-local buffer 'mailbox-job)) nil)
-                       (when writer (push writer writers)))
-            (mailbox-labels-start
-             list "forgetting"
-             (lambda ()
-               (if (mailbox-forget-labels journal writers)
-                   (format nil "The labels of ~a are forgotten" (mailbox-label-set-title set))
-                   "The labels are being changed by another session"))
-             :forgetting journal)))
+          ;; no label is put on the mailbox till the journal is gone, as it would make one again
+          (push journal *mailbox-labels-forgetting*)
+          (forget-state-journal
+           (path-join (mailbox-label-directory) journal) list
+           (lambda (gone)
+             (setf *mailbox-labels-forgetting* (remove journal *mailbox-labels-forgetting* :test #'string=))
+             (let ((words (if gone
+                              (format nil "The labels of ~a are forgotten" (mailbox-label-set-title set))
+                              "The labels are being changed by another session")))
+               (if (live-buffer-p list)
+                   (mailbox-labels-start list "reading the labels" (lambda () words))
+                   (message "~a" words)))))
+          (mailbox-labels-render list :keep))
         (unless set (message "~a" (mailbox-labels-gone-words)))))))
 
 (defparameter *mailbox-labels-file-heading* "# tuatara-outlook-labels 1"
   "The first line of a file of a mailbox's labels copied out.")
 
 (defun mailbox-labels-file-text (set)
-  "The text of the file holding the labels of SET, a MAILBOX-LABEL-SET: a
-first line saying what it is, lines beginning # with the mailbox's SHA-256
-sum, its file's name and whether deleted items were read, then a line for
-each label on each message, + a tab, the label, a tab and the message's
-identity (its folder, Message-ID and the sum of its headers), as the journal
-has them."
-  (let ((table (mailbox-replay-labels (mailbox-journal-lines (path-join (mailbox-label-directory)
+  "The text of the file holding the labels of SET, a MAILBOX-LABEL-SET
+\(COPIED-OUT-TEXT): a first line saying what it is, lines beginning # with the
+mailbox's SHA-256 sum, its file's name and whether deleted items were read,
+then a line for each label on each message, + a tab, the label, a tab and the
+message's identity (its folder, Message-ID and the sum of its headers), as
+the journal has them."
+  (let ((table (mailbox-replay-labels (state-journal-lines (path-join (mailbox-label-directory)
                                                                         (mailbox-label-set-journal set))))))
-    (with-output-to-string (out)
-      (format out "~a~%# sha256 ~a~%# file ~a~%# deleted-items ~:[no~;yes~]~%" *mailbox-labels-file-heading*
-              (mailbox-label-set-sum set)
-              (mailbox-clean-file-name (or (first (mailbox-label-set-meta set)) ""))
-              (mailbox-label-set-deleted set))
-      (loop for identity being the hash-keys of table using (hash-value labels)
-            do (dolist (label labels) (write-string (mailbox-label-line "+" label identity) out))))))
+    (copied-out-text *mailbox-labels-file-heading*
+                     (list (cons "sha256" (mailbox-label-set-sum set))
+                           (cons "file" (mailbox-clean-file-name (or (first (mailbox-label-set-meta set)) "")))
+                           (cons "deleted-items" (if (mailbox-label-set-deleted set) "yes" "no")))
+                     (loop for identity being the hash-keys of table using (hash-value labels)
+                           nconc (loop for label in labels collect (mailbox-label-line "+" label identity))))))
 
 (defun mailbox-clean-file-name (text)
   "TEXT, a mailbox's file name from outside, as the journals keep it: on one
@@ -545,30 +528,32 @@ line (ONE-LINE), and no more than 255 characters."
   (let ((clean (one-line text)))
     (subseq clean 0 (min 255 (length clean)))))
 
-(defun mailbox-export-labels (set path)
-  "Write the labels of SET into the file PATH names, in its directory under its
-name or where that is taken one with (2) and so on, nothing overwritten and
-nothing in an evidence directory; words saying what was done. Looks at the
-directory, so it is called in the background."
-  (multiple-value-bind (directory name) (mailbox-new-file-target path "written")
-    (cond ((null directory) name)
-          ((zerop (mailbox-label-set-messages (mailbox-read-label-set (mailbox-label-set-journal set) 0)))
-           (format nil "~a has no labels to write: nothing written" (mailbox-label-set-title set)))
-          (t (let ((text (string-octets (mailbox-labels-file-text set))))
-               (format nil "Labels written to ~a"
-                       (call-with-free-file directory name
-                                            (lambda (fd written)
-                                              (write-octets fd text :path written)
-                                              written))))))))
+(defun mailbox-export-labels (list set path)
+  "Write the labels of SET into a new file PATH names, in the background
+\(COPY-OUT-LATER): under its name, or one with (2) and so on where that is
+taken, nothing overwritten, and nothing written in a directory set as
+evidence (*EVIDENCE-DIRECTORIES*); said when done. The
+words saying why nothing is written when SET has no labels, else NIL. LIST is
+the label manager, which the writing is a job of."
+  (if (zerop (mailbox-label-set-messages set))
+      (let ((words (format nil "~a has no labels to write: nothing written" (mailbox-label-set-title set))))
+        (message "~a" words)
+        words)
+      (progn
+        (copy-out-later list path (lambda () (mailbox-labels-file-text set))
+                        :then (lambda (words) (message "Labels: ~a" words)))
+        nil)))
 
 (define-command outlook-labels-export (:cursors :once)
   "Write the labels of the mailbox the current line is in into a file, in the
 directory and under the name asked for (the mailbox's name and .labels at
 first): a plain text file holding the mailbox's SHA-256 sum, its file's name
 and, for each message, its identity and its labels, to be read back by
-\\<outlook-label-manager-mode>\\[outlook-labels-import]. A name taken gets (2)
-and so on, nothing is overwritten, and nothing is written in an evidence
-directory. It is written in the background."
+\\<outlook-label-manager-mode>\\[outlook-labels-import]; placed beside the
+mailbox, it is read as the mailbox's labels when none are kept. A name taken
+gets (2) and so on, nothing is overwritten, and nothing is written in a
+directory set as evidence (*EVIDENCE-DIRECTORIES*). It is written in the
+background."
   (let ((journal (mailbox-labels-line)) (list (current-buffer)))
     (when journal
       (let ((set (mailbox-label-set-named journal)))
@@ -580,34 +565,22 @@ directory. It is written in the background."
                                           :details (format nil "The labels of ~a." (mailbox-label-set-title set)))))
               (if (null path)
                   (message "No file named: nothing written")
-                  (mailbox-labels-start list "writing a file" (lambda () (mailbox-export-labels set path))))))))))
-
-(defun mailbox-labels-file-header (lines key)
-  "What the line `# KEY value' among the first LINES of a file of labels says,
-as text; NIL when there is none."
-  (let ((prefix (format nil "# ~a " key)))
-    (loop for line in (rest lines) while (uiop:string-prefix-p "# " line)
-          when (uiop:string-prefix-p prefix line) return (subseq line (length prefix)))))
+                  (mailbox-export-labels list set path))))))))
 
 (defun mailbox-read-labels-file (path)
-  "What the file at PATH, made by MAILBOX-LABELS-FILE-TEXT, holds, as four
-values: the mailbox's SHA-256 sum (exactly 64 lowercase hexadecimal digits, else
-the file is refused), its file's name (cleaned, MAILBOX-CLEAN-FILE-NAME),
-whether deleted items were read, and the lines putting labels on messages. NIL,
-with why as a second value, when it is not such a file or is larger than 32 MiB.
-Its text is only read, as data."
-  (let ((text (file-text path :limit (* 32 1024 1024) :too-large (lambda (name size)
-                                                                   (declare (ignore name size))
-                                                                   nil))))
-    (if (null text)
-        (values nil "it is too large to be labels")
-        (let* ((lines (remove "" (uiop:split-string text :separator (string #\Newline)) :test #'string=))
-               (sum (mailbox-labels-file-header lines "sha256")))
-          (if (and (equal (first lines) *mailbox-labels-file-heading*) (mailbox-sum-p sum))
-              (values sum (mailbox-clean-file-name (or (mailbox-labels-file-header lines "file") ""))
-                      (equal "yes" (mailbox-labels-file-header lines "deleted-items"))
-                      (remove-if (lambda (line) (uiop:string-prefix-p "#" line)) (rest lines)))
-              (values nil "it is not a file of labels copied out"))))))
+  "What the file at PATH, made by MAILBOX-LABELS-FILE-TEXT, holds, read as data
+\(READ-COPIED-OUT-FILE), as four values: the mailbox's SHA-256 sum (exactly 64
+small hexadecimal digits, else the file is refused), its file's name (cleaned,
+MAILBOX-CLEAN-FILE-NAME), whether deleted items were read, and the lines
+putting labels on messages. NIL, with why as a second value, when it is not
+such a file, is a link, or is larger than 32 MiB."
+  (multiple-value-bind (fields lines)
+      (read-copied-out-file path *mailbox-labels-file-heading* :most-octets (* 32 1024 1024) :most-lines 10000000)
+    (flet ((field (key) (cdr (assoc key fields :test #'string=))))
+      (cond ((null fields) (values nil (or lines "it is not a file of labels copied out")))
+            ((not (sha256-hex-p (field "sha256"))) (values nil "it is not a file of labels copied out"))
+            (t (values (field "sha256") (mailbox-clean-file-name (or (field "file") ""))
+                       (equal "yes" (field "deleted-items")) lines))))))
 
 (defun mailbox-import-labels (path here)
   "Read the file of labels at PATH and add its labels to the mailbox whose sum

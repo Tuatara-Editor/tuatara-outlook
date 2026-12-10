@@ -15,7 +15,12 @@ is.
 
 Once it is loaded, opening one of these files shows a message, or a list of the
 messages of a mailbox, which can be searched, filtered, labelled and copied out.
-The manual says how, with every key, command and setting.
+Labels are kept for you in Tuatara's state directory, by the mailbox's SHA-256
+sum; a file of labels copied out and put beside the mailbox
+(`archive.pst.labels`) is read, as data, when none are kept, so a case's labels
+can travel with its mailbox. Nothing is ever written in a directory set as
+evidence (`*evidence-directories*`). The manual says how, with every key,
+command and setting.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="media/outlook-light.gif">
@@ -24,7 +29,7 @@ The manual says how, with every key, command and setting.
 
 ## What it needs
 
-- Tuatara 0.90.56 or later.
+- Tuatara 0.90.60 or later.
 - bubblewrap, to read a mailbox. Tuatara needs it for every file from outside.
 - WeasyPrint and poppler (its `pdftoppm`), only to see a message as it looks
   (`C-c p`).

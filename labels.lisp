@@ -15,6 +15,8 @@
 ;;;; file is for, so that the label manager can show it: the mailbox's file
 ;;;; name, where it was last opened, its size, its sum and when its labels last
 ;;;; changed; the latest such line holds, and a file with none still reads.
+;;;; With no labels kept, a file of labels copied out and put beside the
+;;;; mailbox (NAME.labels) is read, as data, and only ever read.
 
 (in-package #:outlook)
 
@@ -74,39 +76,32 @@ they were written, so that no two share labels."
                      (when (> count 1)
                        (setf (mailbox-item-identity item) (format nil "~a~c~d" identity #\Tab count))))))))))
 
-(defun mailbox-journal-lines (path)
-  "The lines of the journal at PATH, a labels file, in the
-order they were written; none when there is no such file."
-  (let ((text (file-text path :missing nil)))
-    (and text (remove "" (uiop:split-string text :separator (string #\Newline)) :test #'string=))))
-
 (defun mailbox-replay-labels (lines)
   "The labels LINES of a mailbox's journal leave, a table from each message's
 identity to its labels in the order put on: each line + or -, a tab, a label,
 a tab and the identity, putting the label on or taking it off. A line that
-makes no sense is passed over."
-  (let ((table (make-hash-table :test 'equal :synchronized t)))
-    (dolist (line lines table)
+makes no sense is passed over, and how many were is a second value."
+  (let ((table (make-hash-table :test 'equal :synchronized t)) (bad 0))
+    (dolist (line lines (values table bad))
       (let* ((first (position #\Tab line))
              (second (and first (position #\Tab line :start (1+ first))))
              (label (and second (mailbox-clean-label (subseq line (1+ first) second))))
              (identity (and second (subseq line (1+ second)))))
-        (when (and label (plusp (length identity)))
-          (let ((had (gethash identity table)))
-            (cond ((string= "+" line :end2 first)
-                   (setf (gethash identity table) (append (remove label had :test #'string=) (list label))))
-                  ((string= "-" line :end2 first)
-                   (let ((left (remove label had :test #'string=)))
-                     (if left (setf (gethash identity table) left) (remhash identity table)))))))))))
+        (if (and label (plusp (length identity)) (member (subseq line 0 first) '("+" "-") :test #'string=))
+            (let ((had (gethash identity table)))
+              (if (string= "+" line :end2 first)
+                  (setf (gethash identity table) (append (remove label had :test #'string=) (list label)))
+                  (let ((left (remove label had :test #'string=)))
+                    (if left (setf (gethash identity table) left) (remhash identity table)))))
+            (unless (and (plusp (length line)) (char= (char line 0) #\@))
+              (incf bad)))))))
 
 (defun mailbox-meta-text (meta)
   "The journal's line for META, a list of a mailbox's file name, path, size,
-SHA-256 sum and when its labels last changed (a universal time): @, a tab,
-mailbox, and the five apart by tabs, the name and the path on one line
-\(ONE-LINE, which leaves no tab)."
-  (destructuring-bind (name path size sum changed) meta
-    (format nil "@~cmailbox~c~a~c~a~c~d~c~a~c~d~%" #\Tab #\Tab (one-line name) #\Tab (one-line path) #\Tab size
-            #\Tab sum #\Tab changed)))
+SHA-256 sum and when its labels last changed (a universal time), without its
+line end: the @ line of kind mailbox (STATE-JOURNAL-META-LINE), the five apart
+by tabs, each on one line."
+  (state-journal-meta-line "mailbox" meta))
 
 (defun mailbox-meta-line (job &optional changed)
   "The journal's line telling which mailbox the labels of JOB, a mailbox read,
@@ -120,23 +115,19 @@ size, its sum and when its labels last changed, CHANGED, now when not given."
 (defun mailbox-journal-meta (lines)
   "What the latest @ line of the journal LINES tells (MAILBOX-META-LINE): a
 list of the file's name, its path, its size, its sum and when its labels
-changed; NIL for a journal with none."
-  (let ((found nil))
-    (dolist (line lines found)
-      (when (uiop:string-prefix-p (format nil "@~cmailbox~c" #\Tab #\Tab) line)
-        (let ((fields (uiop:split-string line :separator '(#\Tab))))
-          (when (= (length fields) 7)
-            (let ((size (parse-integer (fifth fields) :junk-allowed t))
-                  (changed (parse-integer (seventh fields) :junk-allowed t)))
-              (when (and size changed)
-                (setf found (list (third fields) (fourth fields) size (sixth fields) changed))))))))))
+changed, the size and the time as numbers; NIL for a journal with none."
+  (let ((fields (state-journal-meta lines "mailbox" 5)))
+    (when fields
+      (destructuring-bind (name path size sum changed) fields
+        (let ((size (parse-integer size :junk-allowed t)) (changed (parse-integer changed :junk-allowed t)))
+          (and size changed (list name path size sum changed)))))))
 
 (defun mailbox-label-line (sign label identity)
   "The journal's line putting LABEL on the message IDENTITY, SIGN +, or
-taking it off, SIGN -: the label and each field of the identity between its
-tabs on one line (ONE-LINE), so that nothing written from a message breaks
-the line."
-  (format nil "~a~c~a~c~{~a~^~c~}~%" sign #\Tab (one-line label) #\Tab
+taking it off, SIGN -, without its line end: the label and each field of the
+identity between its tabs on one line (ONE-LINE), so that nothing written from
+a message breaks the line."
+  (format nil "~a~c~a~c~{~a~^~c~}" sign #\Tab (one-line label) #\Tab
           (loop for (field . more) on (uiop:split-string identity :separator (string #\Tab))
                 collect (one-line field) when more collect #\Tab)))
 
@@ -144,29 +135,16 @@ the line."
   "How many lines a labels journal may hold beyond twice the labels it leaves
 before it is written again with those alone.")
 
-(defun mailbox-compact-labels (path)
-  "Write the labels journal at PATH again with only the lines putting on the
-labels it leaves, holding its lock so that no session's line is lost
-meanwhile; when it holds more than twice as many lines as that, and
-*MAILBOX-JOURNAL-SLACK* more. True when it wrote it again."
-  (call-with-state-lock
-   path
-   (lambda ()
-     (let* ((lines (mailbox-journal-lines path))
-            (table (mailbox-replay-labels lines))
-            (live (loop for labels being the hash-values of table sum (length labels))))
-       (when (> (length lines) (+ (* 2 live) *mailbox-journal-slack*))
-         (replace-file path
-                       (with-output-to-string (out)
-                         (let ((meta (mailbox-journal-meta lines)))
-                           (when meta
-                             (write-string (mailbox-meta-text meta) out)))
-                         (maphash (lambda (identity labels)
-                                    (dolist (label labels) (write-string (mailbox-label-line "+" label identity) out)))
-                                  table))
-                       :mode #o600)
-         t)))
-   :wait 5))
+(defun mailbox-live-label-lines (lines)
+  "The lines putting on the labels the journal LINES leave
+\(MAILBOX-REPLAY-LABELS), one for each label on each message: what the journal
+is written again with (STATE-JOURNAL-COMPACT)."
+  (let ((kept '()))
+    (maphash (lambda (identity labels)
+               (dolist (label labels) (push (mailbox-label-line "+" label identity) kept)))
+             (mailbox-replay-labels lines))
+    ;; each message's labels in the order they were put on
+    (nreverse kept)))
 
 (defparameter *mailbox-with-deleted-ending* ".with-deleted"
   "What a labels journal's name ends in when it is the one kept while deleted
@@ -178,17 +156,42 @@ it is read with DELETED items or without: SUM, or SUM.with-deleted when
 deleted items are listed too, as *OUTLOOK-INCLUDE-DELETED* says unless given."
   (if deleted (concatenate 'string sum *mailbox-with-deleted-ending*) sum))
 
-(defun mailbox-read-labels (name)
+(defun mailbox-beside-path (mailbox)
+  "The path of the file of labels that may lie beside the mailbox at MAILBOX:
+its name with .labels after it, the name a file of labels is copied out under
+at first. It is only ever read."
+  (concatenate 'string (native mailbox) ".labels"))
+
+(defun mailbox-read-labels (name &optional mailbox sum)
   "The labels kept in the labels journal NAME (MAILBOX-LABELS-NAME), a table from each
 message's identity (MAILBOX-MESSAGE-IDENTITY) to its labels; empty when none
 are kept. They are a journal, every change a line added at its end, read from
 the first (MAILBOX-REPLAY-LABELS), and written again shorter when it has
-grown long (MAILBOX-COMPACT-LABELS)."
-  (let* ((path (path-join (mailbox-label-directory) name))
-         (lines (mailbox-journal-lines path)))
-    (when (and (> (length lines) *mailbox-journal-slack*) (mailbox-compact-labels path))
-      (setf lines (mailbox-journal-lines path)))
-    (values (mailbox-replay-labels lines) (mailbox-journal-meta lines) (and lines t))))
+grown long (STATE-JOURNAL-COMPACT). With MAILBOX, the mailbox's path, and SUM,
+its SHA-256 sum, and no journal yet, those of the file of labels beside the
+mailbox (MAILBOX-BESIDE-PATH) are read instead, as data
+\(STATE-JOURNAL-OR-BESIDE), when it is for this very mailbox and was copied
+out with deleted items read or not as NAME is. Six values: the table, what the
+journal tells of its mailbox (MAILBOX-JOURNAL-META), true when the journal has
+lines, where the labels came from (:STATE, :BESIDE or NIL), how many lines
+made no sense, and words about a file beside it passed over."
+  (let ((path (path-join (mailbox-label-directory) name)))
+    (multiple-value-bind (lines source note fields)
+        (if (and mailbox sum)
+            (state-journal-or-beside path (mailbox-beside-path mailbox) *mailbox-labels-file-heading* sum
+                                     :most-octets (* 32 1024 1024) :most-lines 10000000)
+            (let ((lines (state-journal-lines path))) (values lines (and lines :state) nil nil)))
+      (when (and (eq source :beside)
+                 (not (equal (cdr (assoc "deleted-items" fields :test #'string=))
+                             (if (uiop:string-suffix-p name *mailbox-with-deleted-ending*) "yes" "no"))))
+        (setf note (format nil "~a was copied out with deleted items read~:[~; or not~] otherwise: not used"
+                           (native-file-name (mailbox-beside-path mailbox)) nil)
+              lines nil source nil))
+      (when (and (eq source :state) (> (length lines) *mailbox-journal-slack*)
+                 (state-journal-compact path #'mailbox-live-label-lines :slack *mailbox-journal-slack*))
+        (setf lines (state-journal-lines path)))
+      (multiple-value-bind (table bad) (mailbox-replay-labels lines)
+        (values table (and (eq source :state) (mailbox-journal-meta lines)) (eq source :state) source bad note)))))
 
 (defun mailbox-note-mailbox (job meta)
   "Add a line to the labels journal of JOB, a mailbox just read, telling what
@@ -200,77 +203,33 @@ leaves it for the next time."
   (let* ((now (mailbox-journal-meta (list (mailbox-meta-line job 0))))
          (path (path-join (mailbox-label-directory) (mailbox-job-labels-name job))))
     (unless (equal (subseq now 0 4) (and meta (subseq meta 0 4)))
-      (call-with-state-lock
-       path (lambda ()
-              (mailbox-append-lines path (list (mailbox-meta-line job (or (fifth meta)
-                                                                          (ignore-errors (file-write-date path))
-                                                                          0)))))
-       :wait 5))))
+      (state-journal-append path (list (mailbox-meta-line job (or (fifth meta)
+                                                                  (ignore-errors (file-write-date path))
+                                                                  0)))))))
 
-(define-record (mailbox-labels-job (:include job)
-                               (:constructor make-mailbox-labels-job (buffer journal lines))
-                               (:copier nil))
-  "Changes to the labels of a mailbox being kept, a job: LINES, added to the
-end of the labels journal named JOURNAL (MAILBOX-LABELS-NAME)."
-  (journal nil :documentation "The name of the labels journal MAILBOX-LABELS-JOB adds lines to (MAILBOX-LABELS-NAME).")
-  (lines nil :documentation "The journal lines MAILBOX-LABELS-JOB adds to the end of the journal."))
-
-(define-job-words mailbox-labels-job
-  :doing "Keeping the labels"
-  :description "Keeping the labels of a mailbox's messages"
-  :verb "keep the labels"
-  :left-words "not kept")
-
-(defun mailbox-append-lines (path lines)
-  "Add LINES to the end of the journal at PATH in one write, a line end put
-first when its last line has none, as one cut short by a crash while it was
-written leaves it, so that the first of LINES is not joined to it. Called
-holding the journal's lock. Only the journal's last octet is read."
-  (append-to-file path (format nil "~:[~;~%~]~{~a~}"
-                               (and (path-stamp path)
-                                    (call-with-file path
-                                                    (lambda (fd name size)
-                                                      (declare (ignore name))
-                                                      (let ((last (make-array 1 :element-type '(unsigned-byte 8))))
-                                                        (and (plusp size)
-                                                             (= 1 (read-fd-at fd last (1- size) :path path))
-                                                             (/= 10 (aref last 0)))))))
-                               lines)))
-
-(defun mailbox-labels-work (job)
-  "Add JOB's lines to the end of the mailbox's labels journal in one write
-while holding the journal's lock, so that what other sessions add meanwhile is
-kept and a journal written again shorter (MAILBOX-COMPACT-LABELS) loses
-nothing; an error when the lock is not had in a few seconds."
-  (when (mailbox-labels-job-lines job)
-    (let ((path (path-join (mailbox-label-directory) (mailbox-labels-job-journal job))))
-      (unless (call-with-state-lock path (lambda () (mailbox-append-lines path (mailbox-labels-job-lines job)) t)
-                                    :wait 5)
-        (error "~a is held by another session" path)))))
+(defun mailbox-labels-path (job)
+  "The path of the labels journal of JOB, a mailbox read."
+  (path-join (mailbox-label-directory) (mailbox-job-labels-name job)))
 
 (defun mailbox-keep-labels (job lines)
   "Have LINES, changes to the labels of JOB, a mailbox read, added to its
-journal in the background; once the writing under way has ended when there is
-one (MAILBOX-LABELS-JOB's JOB-TAKE-IN starts it then)."
-  (setf (mailbox-job-labels-pending job)
-        (append (mailbox-job-labels-pending job) lines (and lines (list (mailbox-meta-line job)))))
-  (let ((writer (mailbox-job-labels-writer job)) (pending (mailbox-job-labels-pending job)))
-    (unless (or (and writer (job-running-p writer)) (null pending))
-      (setf (mailbox-job-labels-pending job) nil
-            (mailbox-job-labels-writer job)
-            (start-job-thread (make-mailbox-labels-job (job-buffer job) (mailbox-job-labels-name job) pending)
-                              #'mailbox-labels-work :name "tuatara mailbox labels")))))
-
-(defmethod job-take-in ((job mailbox-labels-job))
-  "Say why the labels could not be kept, when they could not; write the
-changes made meanwhile."
-  (unless (eq (job-status job) :done)
-    (message "The labels were not kept: ~a" (ignore-errors (job-ending-words job))))
-  (let ((list (job-buffer job)))
-    (when (live-buffer-p list)
-      (let ((mailbox (buffer-local list 'mailbox-job)))
-        (when mailbox
-          (mailbox-keep-labels mailbox nil))))))
+journal in the background, with a line telling which mailbox it is
+\(MAILBOX-META-LINE), after the writing under way when there is one
+\(KEEP-STATE-JOURNAL-LINES); said when they could not be kept. When the
+labels came from the file beside the mailbox, they all go first in every
+write until one is kept, so that the journal, read from then on, holds them
+too."
+  (let ((before (mailbox-job-labels-source job)))
+    (setf (mailbox-job-labels-source job) :state)
+    (keep-state-journal-lines (mailbox-labels-path job) lines
+                              :buffer (job-buffer job) :meta (lambda () (mailbox-meta-line job))
+                              :base (and (eq before :beside)
+                                         (lambda ()
+                                           (loop for identity being the hash-keys of (mailbox-job-labels job)
+                                                   using (hash-value labels)
+                                                 nconc (loop for label in labels
+                                                             collect (mailbox-label-line "+" label identity)))))
+                              :on-failure (lambda (words) (message "The labels were not kept: ~a" words)))))
 
 (defun mailbox-item-labels (job item)
   "The labels on ITEM of the mailbox JOB read, a list."

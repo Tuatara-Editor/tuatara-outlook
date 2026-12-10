@@ -402,13 +402,11 @@ time.")
   (labels nil
           :documentation "The labels on the messages of the mailbox, a table from each identity to its labels
 \(MAILBOX-READ-LABELS), or NIL without a sum.")
+  (labels-source nil :documentation "Where the labels of the mailbox came from: :STATE, :BESIDE (the file of labels
+beside the mailbox, read only) or NIL for none kept yet.")
   (labels-name nil
                :documentation "The name of the labels journal of the mailbox (MAILBOX-LABELS-NAME), taken as it is
 listed.")
-  (labels-writer nil :documentation "The job keeping the labels, the last one started.")
-  (labels-pending nil
-                  :documentation "The journal lines of the changes made since the labels writer took them
-\(MAILBOX-KEEP-LABELS).")
   (field-names (make-hash-table :test 'equal)
                :documentation "A table of the names of the fields of the messages (MAILBOX-MESSAGE-FIELDS), found as
 they are listed.")
@@ -715,11 +713,15 @@ saying why."
   "Sum the mailbox open as FD, PATH's, JOB's, with SHA-256, as its labels are
 kept by (MAILBOX-READ-LABELS) and what was written of it is found again in
 the cache (MAILBOX-CACHE-KEY), its access time left as it was; NIL when it
-cannot be read, and stopped when JOB is asked to stop."
-  (setf (mailbox-job-summed job) (list 0))
-  (unwind-protect (fd-sha256 fd path :cancel (job-cancel job) :done (mailbox-job-summed job))
-    (setf (mailbox-job-summed job) nil)
-    (job-check-stop)))
+cannot be read, and stopped when JOB is asked to stop. A mailbox summed
+earlier this session and unchanged since is not read again (KNOWN-FILE-SHA256)."
+  (let ((stamp (fd-stamp fd path)))
+    (or (known-file-sha256 stamp)
+        (progn
+          (setf (mailbox-job-summed job) (list 0))
+          (unwind-protect (fd-sha256 fd path :cancel (job-cancel job) :done (mailbox-job-summed job))
+            (setf (mailbox-job-summed job) nil)
+            (job-check-stop))))))
 
 (defun mailbox-take-entry (job entry)
   "Have JOB list from ENTRY, an entry of the cache: the mailbox's items, and
@@ -890,8 +892,14 @@ its sum was made (MAILBOX-READ-LABELS)."
                       (hash-table-count (mailbox-job-field-names job)))
               (mailbox-job-notes job))))
     (when (mailbox-job-labels-name job)
-      (multiple-value-bind (table meta kept) (mailbox-read-labels (mailbox-job-labels-name job))
-        (setf (mailbox-job-labels job) table)
+      (multiple-value-bind (table meta kept source bad note)
+          (mailbox-read-labels (mailbox-job-labels-name job) (mailbox-job-path job) (mailbox-job-sum job))
+        (setf (mailbox-job-labels job) table (mailbox-job-labels-source job) source)
+        (when (eq source :beside)
+          (push (format nil "Labels read from ~a beside the mailbox, read only~[~:;; ~:*~:d line~:p passed over~]"
+                        (native-file-name (mailbox-beside-path (mailbox-job-path job))) bad)
+                (mailbox-job-notes job)))
+        (when note (push note (mailbox-job-notes job)))
         (when kept (mailbox-note-mailbox job meta))))
     (mailbox-number-identities (mailbox-job-folders job))))
 
@@ -1397,25 +1405,6 @@ message on the line."
         (or (remove-if-not #'mailbox-item-p (list-acted-on list))
             (progn (message "No message on this line") nil)))))
 
-(defun mailbox-new-file-target (path verb &key type)
-  "Where a new file is written for PATH, as asked for. Two values, its
-directory and its name, .TYPE added to a name without it when TYPE is given;
-or NIL and the words saying why nothing is VERB (\"written\", \"collected\"):
-no name given, no directory there, or one nothing may be written in
-\(WRITING-REFUSAL)."
-  (let* ((directory (and path (parent-path path)))
-         (name (and path (native-file-name path)))
-         (name (if (and type name (plusp (length name)) (not (string-equal (native-file-type name) type)))
-                   (concatenate 'string name "." type)
-                   name)))
-    (cond ((or (null path) (zerop (length name))) (values nil (format nil "No file named: nothing ~a" verb)))
-          ((not (eq :directory (path-kind directory)))
-           (values nil (format nil "~a is not a directory: nothing ~a" directory verb)))
-          (t (let ((refusal (writing-refusal directory)))
-               (if refusal
-                   (values nil (format nil "~a: nothing ~a" refusal verb))
-                   (values directory name)))))))
-
 (defun mailbox-export-directory (prompt &optional details)
   "Ask with PROMPT for a directory to write in, made when it is not there, DETAILS
 shown beside the question: its path, or NIL, said, when none is given, nothing
@@ -1481,7 +1470,7 @@ appointments are left out."
     (when items
       (multiple-value-bind (words details) (mailbox-items-question items)
         (multiple-value-bind (directory name)
-            (mailbox-new-file-target (read-native-path (format nil "Collect ~a into the mbox file: " words)
+            (new-file-target (read-native-path (format nil "Collect ~a into the mbox file: " words)
                                                        :writing t :details details)
                                      "collected")
           (if (null directory)
@@ -1515,7 +1504,7 @@ the mailbox itself is not touched. Contacts and appointments are left out."
     (when items
       (multiple-value-bind (words details) (mailbox-items-question items)
         (multiple-value-bind (directory name)
-            (mailbox-new-file-target (read-native-path (format nil "Write ~a into the new Outlook mailbox: " words)
+            (new-file-target (read-native-path (format nil "Write ~a into the new Outlook mailbox: " words)
                                                        :writing t :details details)
                                      "written" :type "pst")
           (if (null directory)
