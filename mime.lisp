@@ -652,10 +652,9 @@ header a sender may write."
       (setf (mail-attachments mail) (nreverse (mail-attachments mail)))
       mail)))
 
-(defun eml-read (octets &key own)
-  "The MAIL a saved internet mail's OCTETS hold; OWN when the mailbox reader
-wrote it (MIME-MAIL)."
-  (mime-mail (mime-read octets) :own own))
+(defun eml-read (octets)
+  "The MAIL a saved internet mail's OCTETS hold (MIME-MAIL)."
+  (mime-mail (mime-read octets)))
 
 ;;; HTML read as text
 

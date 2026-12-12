@@ -208,27 +208,25 @@ how many messages, and when they last changed."
   "The room the journals of SETS, MAILBOX-LABEL-SETs, take, in words."
   (octets-words (reduce #'+ sets :key #'mailbox-label-set-size)))
 
-(defun mailbox-labels-place-words ()
+(defun mailbox-labels-place-words (&optional directory)
   "Where labels are kept, as the lists say it: the directory, abbreviated
-\(~), and the command that manages them."
-  (format nil "Labels are kept in ~a (~a)" (abbreviated-path (mailbox-label-directory))
+\(~), and the command that manages them. DIRECTORY is the abbreviated
+directory when it was looked up before; else it is looked up now, which asks
+the file system."
+  (format nil "Labels are kept in ~a (~a)" (or directory (abbreviated-path (mailbox-label-directory)))
           (substitute-command-keys "\\[outlook-label-manager]")))
 
 (defun mailbox-beside-words ()
   "What the label manager says of the mailboxes open whose labels come from
 the file of labels beside the mailbox, read only, not from the state
 directory: a line for each, or the empty string."
-  (format nil "~{~a~%~}~:[~;~%~]"
-          (loop for buffer in *mailboxes*
-                for job = (and (live-buffer-p buffer) (buffer-local buffer 'mailbox-job))
-                when (and job (eq (mailbox-job-labels-source job) :beside))
-                  collect (format nil "~a: labels from ~a beside the mailbox, read only, till they are changed"
-                                  (native-file-name (mailbox-job-path job))
-                                  (native-file-name (mailbox-beside-path (mailbox-job-path job)))))
-          (some (lambda (buffer)
-                  (let ((job (and (live-buffer-p buffer) (buffer-local buffer 'mailbox-job))))
-                    (and job (eq (mailbox-job-labels-source job) :beside))))
-                *mailboxes*)))
+  (let ((lines (loop for buffer in *mailboxes*
+                     for job = (and (live-buffer-p buffer) (buffer-local buffer 'mailbox-job))
+                     when (and job (eq (mailbox-job-labels-source job) :beside))
+                       collect (format nil "~a: labels from ~a beside the mailbox, read only, till they are changed"
+                                       (native-file-name (mailbox-job-path job))
+                                       (native-file-name (mailbox-beside-path (mailbox-job-path job)))))))
+    (if lines (format nil "~{~a~%~}~%" lines) "")))
 
 (defun mailbox-labels-render (list &optional (point :first))
   "Fill LIST, the label manager, with a section for each mailbox that has
@@ -307,13 +305,21 @@ is called in the background."
   (let ((count 0))
     (and (state-journal-change
           (path-join (mailbox-label-directory) journal)
-          (lambda (lines)
-            (let ((new (funcall change (mailbox-replay-labels lines)))
-                  (meta (mailbox-journal-meta lines)))
+          (lambda (map-lines)
+            (let* ((marks '())
+                   (new (funcall change (mailbox-replay-labels
+                                         (lambda (replay)
+                                           (funcall map-lines
+                                                    (lambda (line)
+                                                      (when (and (plusp (length line)) (char= (char line 0) #\@))
+                                                        (push line marks))
+                                                      (funcall replay line)))))))
+                   (meta (mailbox-journal-meta (reverse marks))))
               (setf count (length new))
               (and new (append new (list (mailbox-meta-text (list (or (first meta) name "") (or (second meta) "")
                                                                   (or (third meta) 0) (mailbox-journal-sum journal)
-                                                                  (get-universal-time)))))))))
+                                                                  (get-universal-time))))))))
+          :pieces t)
          count)))
 
 (defun mailbox-rename-label-lines (table old new)
@@ -577,7 +583,7 @@ such a file, is a link, or is larger than 32 MiB."
   (multiple-value-bind (fields lines)
       (read-copied-out-file path *mailbox-labels-file-heading* :most-octets (* 32 1024 1024) :most-lines 10000000)
     (flet ((field (key) (cdr (assoc key fields :test #'string=))))
-      (cond ((null fields) (values nil (or lines "it is not a file of labels copied out")))
+      (cond ((null fields) (values nil (if (stringp lines) lines "it is not a file of labels copied out")))
             ((not (sha256-hex-p (field "sha256"))) (values nil "it is not a file of labels copied out"))
             (t (values (field "sha256") (mailbox-clean-file-name (or (field "file") ""))
                        (equal "yes" (field "deleted-items")) lines))))))

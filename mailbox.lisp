@@ -407,6 +407,9 @@ beside the mailbox, read only) or NIL for none kept yet.")
   (labels-name nil
                :documentation "The name of the labels journal of the mailbox (MAILBOX-LABELS-NAME), taken as it is
 listed.")
+  (labels-directory nil
+                    :documentation "Where labels are kept, abbreviated (ABBREVIATED-PATH), looked up as the mailbox is
+listed so that drawing its list asks the file system nothing; NIL before it is.")
   (field-names (make-hash-table :test 'equal)
                :documentation "A table of the names of the fields of the messages (MAILBOX-MESSAGE-FIELDS), found as
 they are listed.")
@@ -855,6 +858,7 @@ MAILBOX-LISTED-FILES), the folders in order, counting them as they are read;
 JOB's FOLDERS then hold them, its THREADS the tables of their links
 \(MAILBOX-THREAD-TABLES), and its LABELS the labels kept for the mailbox when
 its sum was made (MAILBOX-READ-LABELS)."
+  (setf (mailbox-job-labels-directory job) (abbreviated-path (mailbox-label-directory)))
   (let* ((directory (mailbox-job-directory job))
          (folders (multiple-value-bind (written more) (mailbox-folders directory :limit *outlook-mailbox-most-files*)
                     (when more
@@ -962,7 +966,9 @@ was. Its searches narrow it, matching each message's headers and contents
                                          \\<outlook-mailbox-mode>\\[regex-search-forward] narrows the list to ~
                                          the items whose headers or contents match; \\[list-mark-entry] marks, ~
                                          \\[outlook-export] copies out."))))
-                      (format nil "~a~%" (filled-words (format nil "~a." (mailbox-labels-place-words))))))
+                      (format nil "~a~%"
+                              (filled-words (format nil "~a."
+                                                    (mailbox-labels-place-words (mailbox-job-labels-directory job)))))))
          (partial (loop for (nil . items) in folders sum (count-if-not #'mailbox-item-whole items)))
          (notes (loop for note in (append (reverse (mailbox-job-notes job))
                                           (and (plusp partial)
@@ -1471,8 +1477,8 @@ appointments are left out."
       (multiple-value-bind (words details) (mailbox-items-question items)
         (multiple-value-bind (directory name)
             (new-file-target (read-native-path (format nil "Collect ~a into the mbox file: " words)
-                                                       :writing t :details details)
-                                     "collected")
+                                               :writing t :details details)
+                             "collected")
           (if (null directory)
               (message "~a" name)
               (progn (start-job-thread (make-mailbox-export-job list items directory "mbox" name)
@@ -1505,8 +1511,8 @@ the mailbox itself is not touched. Contacts and appointments are left out."
       (multiple-value-bind (words details) (mailbox-items-question items)
         (multiple-value-bind (directory name)
             (new-file-target (read-native-path (format nil "Write ~a into the new Outlook mailbox: " words)
-                                                       :writing t :details details)
-                                     "written" :type "pst")
+                                               :writing t :details details)
+                             "written" :type "pst")
           (if (null directory)
               (message "~a" name)
               (progn (start-job-thread (make-mailbox-export-job list items directory "pst" name

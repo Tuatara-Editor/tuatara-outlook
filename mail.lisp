@@ -130,8 +130,8 @@ attachments (MAIL-READ-EARLIER).")
 contents, or PART, the part of internet mail they are decoded from when
 asked (MAIL-ATTACHMENT-CONTENTS), or PLACE, where they were written as a
 mailbox was read, or MESSAGE, a MAIL, when it is a message itself. MIME is
-the Multipurpose Internet Mail Extensions (MIME) type the item says it is. HIDDEN is true when the item hides it from its reader.
-CONTENT-ID is set when the body shows it in place. WHY is what it is in words
+the Multipurpose Internet Mail Extensions (MIME) type the item says it is.
+HIDDEN is true when the item hides it from its reader. CONTENT-ID is set when the body shows it in place. WHY is what it is in words
 when it holds neither octets nor a message read (one too deep, an embedded
 object). COPY-PATH is the path of the private copy of its octets once one is
 made. DESCRIPTION is what it is in words and whether its contents are not what

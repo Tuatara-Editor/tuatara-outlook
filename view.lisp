@@ -393,7 +393,7 @@ nothing large is read or written while you wait."
   (let ((source (mail-attachment-source attachment)))
     (if (or source
             (and (null (mail-attachment-message attachment)) (mail-attachment-has-contents-p attachment)))
-        (start-job-thread (make-mail-attachment-read-job (current-buffer) (if source (car source) "")
+        (start-job-thread (make-mail-attachment-read-job (current-buffer) (and source (car source))
                                                          attachment then)
                           #'mail-attachment-read-work :name "tuatara mail reading")
         (funcall then attachment))))

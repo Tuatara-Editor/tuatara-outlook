@@ -1446,7 +1446,7 @@ sum SUM."
            (tuatara:state-journal-append path (loop repeat 4
                                                     collect (outlook::mailbox-label-line "+" "moa" one)
                                                     collect (outlook::mailbox-label-line "-" "moa" one)))
-           (true (tuatara:state-journal-compact path #'outlook::mailbox-live-label-lines :slack 0))
+           (true (tuatara:state-journal-compact path #'outlook::mailbox-live-label-lines :slack 0 :pieces t))
            (is = 4 (length (tuatara:state-journal-lines path)))
            (multiple-value-bind (table read) (outlook::mailbox-read-labels name)
              (is equal '("tui") (gethash one table))
@@ -3824,7 +3824,7 @@ at the big one (PST-TEST-SHARED-ATTACHMENTS)."
       (false (assoc "Reading note" details :test #'string=) "~s" details)
       (is equal "every check matched" (cdr (assoc "x-tuatara-reading-note" details :test #'string=))))
     (is equal "every check matched"
-        (cdr (assoc "Reading note" (outlook::mail-details (outlook::eml-read octets :own t)) :test #'string=)))))
+        (cdr (assoc "Reading note" (outlook::mail-details (outlook::mime-mail (outlook::mime-read octets) :own t)) :test #'string=)))))
 
 (define-test (outlook display-name-of-either-kind)
   ;; the store's and a folder's display name, Unicode or eight-bit, each read as what it is
@@ -4028,6 +4028,17 @@ then wait for the labels job they start and take it in."
         (manager-test-refresh manager)
         (false (search "mgrodd" (tuatara.buffer:buffer-string manager)))
         (tuatara.buffer:kill-buffer manager)))))
+
+(define-test (outlook mailbox-list-is-drawn-without-asking-the-file-system)
+  ;; the directory of labels is looked up as the mailbox is listed, in the background, not each time the
+  ;; list is drawn on the editor's thread
+  (with-test-directory (dir)
+    (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages*)
+      (let ((labels (outlook::mailbox-label-directory)))
+        (uiop:delete-directory-tree (pathname labels) :validate t)
+        (outlook::mailbox-render list job)
+        (false (probe-file labels))
+        (has (tuatara.buffer:buffer-string list) "Labels are kept in ")))))
 
 (define-test (outlook mailbox-list-says-where-labels-are-kept)
   (with-test-directory (dir)
@@ -4305,6 +4316,57 @@ adding a line to the journal named JOURNAL waits that long for its lock."
         (let ((bad (format nil "~abad.txt" (namestring dir))))
           (put-test-file bad (format nil "just some text~%"))
           (false (outlook::mailbox-read-labels-file bad)))))))
+
+(define-test (outlook label-manager-says-why-a-file-has-no-fields)
+  ;; a file of labels with its heading and data lines but no fields is refused in words, not with a list
+  (with-test-directory (dir)
+    (let ((path (format nil "~afields.txt" (namestring dir))))
+      (put-test-file path (format nil "# tuatara-outlook-labels 1~%+~ca~cb~cc~cd~%" #\Tab #\Tab #\Tab #\Tab))
+      (multiple-value-bind (sum why) (outlook::mailbox-read-labels-file path)
+        (false sum)
+        (true (stringp why) "~s" why)))))
+
+(define-test (outlook labels-beside-copied-out-the-other-way-said)
+  ;; a file of labels beside the mailbox copied out with the other deleted-items choice is said plainly
+  (with-test-directory (dir)
+    (let* ((sum (manager-test-sum))
+           (path (namestring (merge-pathnames "archive.pst.labels" dir))))
+      (alexandria:write-string-into-file
+       (tuatara:copied-out-text "# tuatara-outlook-labels 1"
+                                (list (cons "sha256" sum) (cons "file" "archive.pst")
+                                      (cons "deleted-items" (if tuatara-user:*outlook-include-deleted* "no" "yes")))
+                                '())
+       path :if-exists :supersede)
+      (multiple-value-bind (list job) (mailbox-test-list dir *mailbox-label-test-messages* :sum sum)
+        (let ((note (find-if (lambda (note) (search "was copied out with deleted items" note))
+                             (outlook::mailbox-job-notes job))))
+          (true note "~s" (outlook::mailbox-job-notes job))
+          (true (search (if tuatara-user:*outlook-include-deleted* "left out, this mailbox is read" "read, this mailbox is read")
+                        note)
+                "~s" note)
+          (false (search "or not" note)))
+        (tuatara.buffer:kill-buffer list)))))
+
+(define-test (outlook attachment-job-has-no-path-when-held)
+  ;; the job making a held attachment ready has no file to read again, so its path is empty
+  (with-test-directory (dir)
+    (let ((path (namestring (merge-pathnames "1.eml" dir)))
+          (made nil))
+      (put-test-message path (format nil "Subject: Kea~%MIME-Version: 1.0~%~
+                                          Content-Type: multipart/mixed; boundary=\"b\"~%~%--b~%~
+                                          Content-Type: text/plain~%~%see~%--b~%~
+                                          Content-Type: application/pdf; name=\"a.pdf\"~%~
+                                          Content-Transfer-Encoding: base64~%~%JVBERi0xLjQK~%--b--~%"))
+      (let ((attachment (first (outlook::mail-attachments (outlook::mail-data-read path)))))
+        (sb-int:encapsulate 'outlook::make-mail-attachment-read-job 'catch
+                            (lambda (function &rest arguments)
+                              (setf made (second arguments))
+                              (apply function arguments)))
+        (unwind-protect
+             (outlook::mail-with-attachment-contents attachment #'identity)
+          (sb-int:unencapsulate 'outlook::make-mail-attachment-read-job 'catch))
+        (tuatara.tests::run-keys (list #'wait-for-mail-reading :tick :tick) :width 80 :height 20)
+        (false made "~s" made)))))
 
 (define-test (outlook label-manager-refuses-while-busy-and-forgetting)
   (with-test-directory (dir)

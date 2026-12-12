@@ -77,25 +77,31 @@ they were written, so that no two share labels."
                        (setf (mailbox-item-identity item) (format nil "~a~c~d" identity #\Tab count))))))))))
 
 (defun mailbox-replay-labels (lines)
-  "The labels LINES of a mailbox's journal leave, a table from each message's
+  "The labels LINES of a mailbox's journal leave (a list of lines, or a function
+of one argument calling it with each line in turn, as STATE-JOURNAL-CHANGE
+:PIECES gives them), a table from each message's
 identity to its labels in the order put on: each line + or -, a tab, a label,
 a tab and the identity, putting the label on or taking it off. A line that
 makes no sense is passed over, and how many were is a second value. Time
 grows with the lines, and with the log of the labels one message ends with."
   (let ((put (make-hash-table :test 'equal)) (table (make-hash-table :test 'equal :synchronized t)) (bad 0))
     ;; each label on each message against the number of the line that last put it on
-    (loop for line in lines
-          for number from 0
-          do (let* ((first (position #\Tab line))
-                    (second (and first (position #\Tab line :start (1+ first))))
-                    (label (and second (mailbox-clean-label (subseq line (1+ first) second))))
-                    (identity (and second (subseq line (1+ second)))))
-               (cond ((not (and label (plusp (length identity))
-                                (member (subseq line 0 first) '("+" "-") :test #'string=)))
-                      (unless (and (plusp (length line)) (char= (char line 0) #\@))
-                        (incf bad)))
-                     ((string= "+" line :end2 first) (setf (gethash (cons identity label) put) number))
-                     (t (remhash (cons identity label) put)))))
+    (let ((number -1))
+      (flet ((replay-line (line)
+               (incf number)
+               (let* ((first (position #\Tab line))
+                      (second (and first (position #\Tab line :start (1+ first))))
+                      (label (and second (mailbox-clean-label (subseq line (1+ first) second))))
+                      (identity (and second (subseq line (1+ second)))))
+                 (cond ((not (and label (plusp (length identity))
+                                  (member (subseq line 0 first) '("+" "-") :test #'string=)))
+                        (unless (and (plusp (length line)) (char= (char line 0) #\@))
+                          (incf bad)))
+                       ((string= "+" line :end2 first) (setf (gethash (cons identity label) put) number))
+                       (t (remhash (cons identity label) put))))))
+        (if (functionp lines)
+            (funcall lines #'replay-line)
+            (mapc #'replay-line lines))))
     (maphash (lambda (key number) (push (cons number (cdr key)) (gethash (car key) table))) put)
     (maphash (lambda (identity labels) (setf (gethash identity table) (mapcar #'cdr (sort labels #'< :key #'car))))
              table)
@@ -141,15 +147,18 @@ a message breaks the line."
 before it is written again with those alone.")
 
 (defun mailbox-live-label-lines (lines)
-  "The lines putting on the labels the journal LINES leave
-\(MAILBOX-REPLAY-LABELS), one for each label on each message: what the journal
-is written again with (STATE-JOURNAL-COMPACT)."
-  (let ((kept '()))
-    (maphash (lambda (identity labels)
-               (dolist (label labels) (push (mailbox-label-line "+" label identity) kept)))
-             (mailbox-replay-labels lines))
-    ;; each message's labels in the order they were put on
-    (nreverse kept)))
+  "The lines putting on the labels the journal gives, a function calling its
+argument with each line in turn (LINES, MAILBOX-REPLAY-LABELS), leave: one for
+each label on each message, each message's labels in the order they were put
+on, as a function of GIVE; and how many they are. What the journal is written
+again with (STATE-JOURNAL-COMPACT :PIECES T)."
+  (let* ((table (mailbox-replay-labels lines)) (count 0))
+    (maphash (lambda (identity labels) (declare (ignore identity)) (incf count (length labels))) table)
+    (values (lambda (give)
+              (maphash (lambda (identity labels)
+                         (dolist (label labels) (funcall give (mailbox-label-line "+" label identity))))
+                       table))
+            count)))
 
 (defparameter *mailbox-with-deleted-ending* ".with-deleted"
   "What a labels journal's name ends in when it is the one kept while deleted
@@ -189,11 +198,13 @@ made no sense, and words about a file beside it passed over."
       (when (and (eq source :beside)
                  (not (equal (cdr (assoc "deleted-items" fields :test #'string=))
                              (if (uiop:string-suffix-p name *mailbox-with-deleted-ending*) "yes" "no"))))
-        (setf note (format nil "~a was copied out with deleted items read~:[~; or not~] otherwise: not used"
-                           (native-file-name (mailbox-beside-path mailbox)) nil)
+        (setf note (format nil "~a was copied out with deleted items ~:[left out~;read~], ~
+                                 this mailbox is read the other way: not used"
+                           (native-file-name (mailbox-beside-path mailbox))
+                           (equal "yes" (cdr (assoc "deleted-items" fields :test #'string=))))
               lines nil source nil))
       (when (and (eq source :state) (> (length lines) *mailbox-journal-slack*)
-                 (state-journal-compact path #'mailbox-live-label-lines :slack *mailbox-journal-slack*))
+                 (state-journal-compact path #'mailbox-live-label-lines :slack *mailbox-journal-slack* :pieces t))
         (setf lines (state-journal-lines path)))
       (multiple-value-bind (table bad) (mailbox-replay-labels lines)
         (values table (and (eq source :state) (mailbox-journal-meta lines)) (eq source :state) source bad note)))))
