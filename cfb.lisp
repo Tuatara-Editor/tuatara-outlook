@@ -303,7 +303,8 @@ mini stream, the rest in sectors of 512 octets of their own (MS-CFB, version
                                               index))))
                  (let* ((sorted (sort indices #'cfb-name-less-p :key (lambda (i) (getf (aref entries i) :name))))
                         (top (tree sorted 0))
-                        (deepest (loop for i in sorted maximize (getf (aref entries i) :depth)))
+                        (deepest (loop for i in sorted maximize (getf (aref entries i) :depth) into most
+                                       finally (return (or most 0))))
                         (full (= (length sorted) (1- (expt 2 (1+ deepest))))))
                    (unless full
                      (dolist (i sorted)

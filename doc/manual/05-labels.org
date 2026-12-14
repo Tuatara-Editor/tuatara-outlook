@@ -63,11 +63,18 @@ it are written to the state directory with your change, and from then on they
 come from there. If that write fails (another session holds the labels file),
 each later write carries them all until one is kept, so none is lost.
 
-A message is known by its folder, its Message-ID and the SHA-256 sum of its
-headers as they were written. Two messages of a folder alike in all three (a
-Message-ID forged or copied, headers alike) are told apart by their order. The
-numbers its files are given are not used: they follow the order of the folder
-and change when deleted items are read or left out.
+A message is known by its folder, its Message-ID and the SHA-256 sum of what
+the mailbox holds of it that tells it apart: its internet headers, its search
+key, when it was sent, delivered and made, its subject, sender and recipients,
+each as the mailbox keeps it. Two messages of a folder alike in all three (a
+Message-ID forged or copied, the rest alike) are told apart by their order.
+The numbers its files are given are not used: they follow the order of the
+folder and change when deleted items are read or left out.
+
+Earlier releases summed a message's headers as they were written out, so a
+change to how they are written would have lost its labels. Labels kept that
+way are moved to the messages' new identities the first time the mailbox is
+read again, with lines added to the labels file saying so; none is lost.
 
 Each change is a line added to the end of the mailbox's labels file, in one
 write while holding the file's lock, so two sessions labelling the same mailbox

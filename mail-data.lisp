@@ -53,7 +53,20 @@ opened.")
   "The most octets of the text and headers of a message, and of those of the
 messages attached to it, all together, read for a preview or for the
 attachments of an earlier message of a conversation (MAIL-DATA-READ with
-BRIEF); its JSON is read then when it is no larger than 1 megabyte (MB).")
+BRIEF); its JSON is read then when it is no larger than
+*MAIL-DATA-BRIEF-JSON-MOST*.")
+
+(defun mail-body-most (brief)
+  "The most octets of a message's text read as its body: with BRIEF, for a
+preview, *MAIL-DATA-BRIEF-MOST*, else *OUTLOOK-LARGEST-FILE*. Text already
+decoded is cut to as many characters, which may take up to four times the
+octets in memory."
+  (if brief *mail-data-brief-most* *outlook-largest-file*))
+
+(defparameter *mail-data-brief-json-most* (expt 2 20)
+  "The most octets of what the mailbox's reader wrote of a message read for a
+preview or for the attachments of an earlier message (MAIL-DATA-READ with
+BRIEF): 1 mebibyte (MiB).")
 
 (defparameter *mail-data-field-most* 4096
   "The most characters the mailbox's reader writes of a field of a message
@@ -79,10 +92,12 @@ the editor reads; longer fields are cut when written.")
   "Write the new file PATH as the mailbox's reader writes what the editor
 shows of a message: FUNCTION is called with a function that writes a piece
 of it, octets, and returns where it lies, a vector of its start and its
-length; what FUNCTION returns, the index, a JSON-OBJECT, is written after
-the pieces, then where it begins in 16 digits and a line feed. Refused when
-PATH is there already; what was written of it is
-deleted when it cannot all be. Returns how many octets were written."
+length, and with a function that gives the octets written so far, or, given
+a number it gave before, takes back what was written after it (the pieces
+written since lie nowhere); what FUNCTION returns, the index, a JSON-OBJECT,
+is written after the pieces, then where it begins in 16 digits and a line
+feed. Refused when PATH is there already; what was written of it is deleted
+when it cannot all be. Returns how many octets were written."
   (call-with-free-file
    (parent-path path) (native-file-name path)
    (lambda (fd written)
@@ -90,10 +105,15 @@ deleted when it cannot all be. Returns how many octets were written."
        (unwind-protect
             (flet ((piece (octets)
                      (write-octets fd octets :path written)
-                     (prog1 (vector at (length octets)) (incf at (length octets)))))
+                     (prog1 (vector at (length octets)) (incf at (length octets))))
+                   (place (&optional back-to)
+                     (when back-to
+                       (truncate-fd fd back-to :path written)
+                       (setf at back-to))
+                     at))
               (unless (string= (native-file-name written) (native-file-name path))
                 (error "~a is written already" (native-file-name path)))
-              (let ((index (string-octets (json-write (funcall function #'piece)))))
+              (let ((index (string-octets (json-write (funcall function #'piece #'place)))))
                 (write-octets fd index :path written)
                 (write-octets fd (string-octets (format nil "~16,'0d~%" at)) :path written)
                 (setf done t)
@@ -226,7 +246,7 @@ vector), :OBJECT an object; NIL when it is null or missing. Refused
           (:line (if (and (stringp value) (<= (length value) *mail-data-field-most*))
                      (one-line value)
                      (mail-data-refuse (format nil "~a is not a line of text" key))))
-          (:time (if (and (integerp value) (<= 0 value (load-time-value (encode-universal-time 59 59 23 31 12 9999 0))))
+          (:time (if (mail-time-p value)
                      value
                      (mail-data-refuse (format nil "~a is not a time" key))))
           (:integer (if (integerp value) value (mail-data-refuse (format nil "~a is not a number" key))))
@@ -352,8 +372,8 @@ PLACE."
 details and notes, and no more octets of its text and headers and those of
 the messages attached to it, all together, than an eighth of
 *OUTLOOK-LARGEST-FILE*, the rest left out and said to be. With BRIEF, for a
-preview or the attachments of an earlier message, its JSON no larger than 1
-megabyte (MB) and only *MAIL-DATA-BRIEF-MOST* octets of text. Each
+preview or the attachments of an earlier message, its JSON no larger than
+*MAIL-DATA-BRIEF-JSON-MOST* and only *MAIL-DATA-BRIEF-MOST* octets of text. Each
 attachment's contents are left where they were written, read when asked
 \(MAIL-ATTACHMENT-CONTENTS). An error saying why when it was not written as a
 message, or what was written is not as the reader writes it."
@@ -363,7 +383,7 @@ message, or what was written is not as the reader writes it."
         (error "The message was not written to be read here when its mailbox was read: it holds more than ~a, ~
                 or what it says of itself and its attachments takes more than ~a"
                (octets-words *outlook-largest-file*) (octets-words *mail-data-message-most*)))
-      (mail-from-data (mail-data-json-read (mail-data-piece place :limit (if brief (expt 2 20)
+      (mail-from-data (mail-data-json-read (mail-data-piece place :limit (if brief *mail-data-brief-json-most*
                                                                                *mail-data-message-most*))
                                            "the message")
                       path end 0 (list *mail-data-most-entries*)

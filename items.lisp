@@ -43,8 +43,13 @@ one."
     (and value (octets-integer value 0 (length value)))))
 
 (defun item-time (properties tag)
-  "The universal time the time property TAG among PROPERTIES holds, or NIL."
-  (filetime-universal-time (item-integer properties tag)))
+  "The universal time the time property TAG among PROPERTIES holds, or NIL.
+While headers are made as they were up to version 3 of the mailbox's reader
+\(*ITEM-EARLIER-QUOTING*), a time of any year after 1601."
+  (let ((filetime (item-integer properties tag)))
+    (if *item-earlier-quoting*
+        (and (integerp filetime) (< 0 filetime #x24C85A5ED1C04000) (- (floor filetime 10000000) 9435484800))
+        (filetime-universal-time filetime))))
 
 (defun item-named (message guid name)
   "The value of MESSAGE's named property NAME (a number or a string) of the
@@ -92,16 +97,24 @@ iCalendar, else :mail."
 time: Tue, 06 Oct 2026 09:00:00 +0000."
   (format-time "%a, %d %b %Y %T +0000" time :utc t))
 
+(defvar *item-earlier-quoting* nil
+  "True while headers are made as the mailbox's reader made them up to its
+version 3 (*MAILBOX-WRITTEN-VERSION*): a name quoted by ITEM-ADDRESS with its
+double quotes taken out and its backslashes left as they are, and a date of
+any year (ITEM-TIME). Only the identity labels were kept by then is made so
+\(ITEM-EARLIER-EML).")
+
 (defun item-address (name address)
   "A person as a header names them: NAME in encoded words when it is not
-ASCII, quoted, then ADDRESS in angle brackets; either alone when the other
-is missing or the same; NIL for neither."
+ASCII, else as a quoted string (MIME-QUOTED-STRING), then ADDRESS in angle
+brackets; either alone when the other is missing or the same; NIL for
+neither."
   (let ((name (and name (plusp (length (string-trim " " name))) (one-line (string-trim " " name))))
         (address (and address (plusp (length (string-trim " " address))) (one-line (string-trim " " address)))))
     (cond ((and name address (string-not-equal name address))
-           (format nil "~a <~a>" (if (mime-ascii-p name)
-                                     (format nil "\"~a\"" (remove #\" name))
-                                     (mime-encode-words name))
+           (format nil "~a <~a>" (cond ((not (mime-ascii-p name)) (mime-encode-words name))
+                                       (*item-earlier-quoting* (format nil "\"~a\"" (remove #\" name)))
+                                       (t (mime-quoted-string name)))
                    address))
           (address (format nil "<~a>" address))
           (name (mime-encode-words name)))))
@@ -150,19 +163,29 @@ X-Original-Tuatara-Reading-Note, as only the reader writes the first."
                                out))))
               (t (setf keep nil)))))))
 
+(defun item-own-transport-lines (properties)
+  "The internet headers PROPERTIES hold (ITEM-TRANSPORT-LINES), or NIL when
+they hold none."
+  (let* ((transport (item-text properties #x007D))
+         (lines (and transport (item-transport-lines transport))))
+    (and lines (plusp (length lines)) lines)))
+
+(defun item-sent-time (properties)
+  "The universal time a message of PROPERTIES was sent, else submitted or
+created, or NIL."
+  (or (item-time properties #x00390040) (item-time properties #x0E060040) (item-time properties #x30070040)))
+
 (defun item-header-text (message notes)
   "The headers of MESSAGE as mail, but those of its MIME structure: its
 internet headers when it holds them (ITEM-TRANSPORT-LINES), else headers
 made of its properties (date, sender, recipients, subject, Message-ID and
 those it replies to); then NOTES, each an X-Tuatara-Reading-Note."
   (let* ((properties (pst-message-properties message))
-         (transport (item-text properties #x007D))
-         (lines (and transport (item-transport-lines transport))))
+         (lines (item-own-transport-lines properties)))
     (with-output-to-string (out)
-      (if (and lines (plusp (length lines)))
+      (if lines
           (write-string lines out)
-          (let ((time (or (item-time properties #x00390040) (item-time properties #x0E060040)
-                          (item-time properties #x30070040))))
+          (let ((time (item-sent-time properties)))
             (flet ((put (name value) (when value (write-string (mime-header-line name value) out))))
               (put "Date" (and time (item-date-words time)))
               (put "From" (item-sender properties))
@@ -193,24 +216,26 @@ by _."
 
 (defun item-multipart (subtype parts)
   "PARTS, each the octets of a part of mail (ITEM-MAIL-PART), as one
-multipart part of SUBTYPE (mixed, alternative): its Content-Type header line
-and its body, two values. Its boundary is one none of PARTS holds
-\(ITEM-MAY-HOLD-P)."
+multipart part of SUBTYPE (mixed, alternative), its octets
+\(ITEM-MAIL-PART). Its boundary is one none of PARTS holds (ITEM-MAY-HOLD-P)."
   (let ((boundary (loop for n from 0
                         for boundary = (format nil "=_tuatara_~d" n)
                         for marker = (string-octets boundary)
                         unless (some (lambda (part) (item-may-hold-p part marker)) parts) return boundary)))
-    (values (mime-header-line "Content-Type" (format nil "multipart/~a; boundary=\"~a\"" subtype boundary))
-            (pst-join (append (loop for part in parts
-                                    collect (string-octets (format nil "--~a~%" boundary))
-                                    collect part
-                                    collect (string-octets (string #\Newline)))
-                              (list (string-octets (format nil "--~a--~%" boundary))))))))
+    (item-mail-part (list (mime-header-line "Content-Type"
+                                            (format nil "multipart/~a; boundary=\"~a\"" subtype boundary)))
+                    (pst-join (append (loop for part in parts
+                                            collect (string-octets (format nil "--~a~%" boundary))
+                                            collect part
+                                            collect (string-octets (string #\Newline)))
+                                      (list (string-octets (format nil "--~a--~%" boundary))))))))
 
-(defun item-text-part (text)
-  "TEXT as a part of plain text in UTF-8, quoted-printable."
-  (item-mail-part (list (mime-header-line "Content-Type" "text/plain; charset=\"utf-8\"")
-                        (mime-header-line "Content-Transfer-Encoding" "quoted-printable"))
+(defun item-text-part (text &rest headers)
+  "TEXT as a part of plain text in UTF-8, quoted-printable, HEADERS, lines of
+mail (MIME-HEADER-LINE), among its headers."
+  (item-mail-part (append (list (mime-header-line "Content-Type" "text/plain; charset=\"utf-8\""))
+                          headers
+                          (list (mime-header-line "Content-Transfer-Encoding" "quoted-printable")))
                   (mime-quoted-printable text)))
 
 (defun item-html-part (html charset)
@@ -247,7 +272,7 @@ the car of NOTES."
 file name, else its file name, else its display name, else attachment and
 its number."
   (or (item-text attachment #x3707 charset) (item-text attachment #x3704 charset)
-      (item-text attachment #x3001 charset) (format nil "attachment ~d" index)))
+      (item-text attachment #x3001 charset) (mail-unnamed-attachment index)))
 
 (defun item-attachment-part (attachment index charset depth)
   "ATTACHMENT, the properties of the INDEXth attachment of a message DEPTH
@@ -279,19 +304,15 @@ text saying so, named for it."
                                                                     (format nil "<~a>" (string-trim "<> " content-id))))
                                              (mime-header-line "Content-Transfer-Encoding" "base64")))
                            (mime-base64 data)))
-          (t (let ((method (item-integer attachment #x37050003)))
-               (item-mail-part (list (mime-header-line "Content-Type" "text/plain; charset=\"utf-8\"")
-                                     (mime-header-line "Content-Disposition"
-                                                       (format nil "attachment; ~a"
-                                                               (mime-parameter "filename"
-                                                                               (format nil "~a (not in the mailbox).txt"
-                                                                                       name))))
-                                     (mime-header-line "Content-Transfer-Encoding" "quoted-printable"))
-                               (mime-quoted-printable
-                                (format nil "The mailbox does not hold the contents of the attachment ~a~a.~%"
-                                        name (case method
-                                               ((2 3 4) ", which is a link to a file kept elsewhere")
-                                               (t ", or they could not be read"))))))))))
+          (t (item-text-part (format nil "The mailbox does not hold the contents of the attachment ~a~a.~%"
+                                     name (case (item-integer attachment #x37050003)
+                                            ((2 3 4) ", which is a link to a file kept elsewhere")
+                                            (t ", or they could not be read")))
+                             (mime-header-line "Content-Disposition"
+                                               (format nil "attachment; ~a"
+                                                       (mime-parameter "filename"
+                                                                       (format nil "~a (not in the mailbox).txt"
+                                                                               name)))))))))
 
 (defun item-eml (message &key (depth 0) notes)
   "MESSAGE, a PST-MESSAGE DEPTH deep, as internet mail, octets: its headers
@@ -304,22 +325,38 @@ text and HTML of its text as multipart/alternative)."
          (bodies (item-bodies properties said))
          (attachments (loop for attachment in (pst-message-attachments message) for index from 1
                             collect (item-attachment-part attachment index charset depth)))
-         (headers (item-header-text message (append notes (reverse (car said))))))
+         (headers (item-header-text message (append notes (reverse (car said)))))
+         (text (if (rest bodies) (item-multipart "alternative" bodies) (first bodies))))
     (multiple-value-bind (content-type body)
-        (let ((text (cond ((rest bodies) (multiple-value-call #'item-pair-part (item-multipart "alternative" bodies)))
-                          (bodies (first bodies)))))
-          (cond (attachments (item-multipart "mixed" (if text (cons text attachments) attachments)))
-                (text (item-split-part text))
-                (t (item-split-part (item-text-part "")))))
+        (item-split-part (cond (attachments (item-multipart "mixed" (if text (cons text attachments) attachments)))
+                               (text)
+                               (t (item-text-part ""))))
       (pst-join (list (string-octets headers)
                       (string-octets (mime-header-line "MIME-Version" "1.0"))
                       (string-octets content-type)
                       body)))))
 
-(defun item-pair-part (content-type body)
-  "A multipart part of mail as octets, CONTENT-TYPE its header line and BODY
-its octets (ITEM-MULTIPART)."
-  (item-mail-part (list content-type) body))
+(defun item-earlier-eml (message eml notes)
+  "EML, MESSAGE written as mail with NOTES among its headers (ITEM-EML), as
+the mailbox's reader wrote it up to its version 3: EML itself, unless its
+headers were made otherwise then (*ITEM-EARLIER-QUOTING*: the names of its
+sender and recipients quoted, or its date of a year before 1900), when it is
+its headers as then and the start of its MIME structure, to the empty line
+ending the headers, enough to tell it by (MAILBOX-HEADER-IDENTITY). Time
+grows with the message's text, not with its attachments."
+  (let ((properties (pst-message-properties message)))
+    (flet ((made () (list (item-sender properties) (item-recipient-lines message) (item-sent-time properties))))
+      (if (or (item-own-transport-lines properties) (equal (made) (let ((*item-earlier-quoting* t)) (made))))
+          eml
+          (let* ((said (list '()))
+                 (all (progn (item-bodies properties said) (append notes (reverse (car said)))))
+                 (now (string-octets (item-header-text message all)))
+                 (then (string-octets (let ((*item-earlier-quoting* t)) (item-header-text message all))))
+                 (stop (and (<= (length now) (length eml)) (not (mismatch now eml :end2 (length now)))
+                            (search #(10 10) eml :start2 (length now)))))
+            (if stop
+                (pst-join (list then (subseq eml (length now) (+ stop 2))))
+                eml))))))
 
 (defun item-split-part (part)
   "PART, the octets of a part of mail (ITEM-MAIL-PART), as two values: the

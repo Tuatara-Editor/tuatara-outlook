@@ -770,14 +770,15 @@ in the order of their NIDs, as the nodes' B-tree links each to its parent."
   "What each named property the property LISTS hold stands for, as
 PST-MESSAGE's NAMES keeps it, from the map of the mailbox FILE (PST-NAMES).
 When the map could not be read, the message's notes say which of them
-stand for nothing known."
-  (let ((names (pst-names file)) (used '()) (unknown '()))
+stand for nothing known. Time grows with the properties."
+  (let ((names (pst-names file)) (used '()) (unknown '()) (seen (make-hash-table)))
     (dolist (properties lists)
       (loop for (tag) in properties
             for id = (ldb (byte 16 16) tag)
             for name = (and (>= id #x8000) (gethash id names))
-            do (cond ((and name (not (assoc id used))) (push (cons id name) used))
-                     ((and (>= id #x8000) (not name)) (pushnew id unknown)))))
+            do (when (and (>= id #x8000) (not (gethash id seen)))
+                 (setf (gethash id seen) t)
+                 (if name (push (cons id name) used) (push id unknown)))))
     (when (and unknown (pst-file-names-failure file))
       (pst-note nil "named properties ~{~4,'0x~^, ~} stand for nothing known: the map of named properties ~
                      could not be read (~a)"

@@ -7,10 +7,12 @@
 ;;;; directory, never in the mailbox nor beside it, in a file named by the
 ;;;; mailbox's SHA-256 sum: a copy of the mailbox, wherever it is, has the
 ;;;; same labels, and a mailbox changed in any way has none. Each message is
-;;;; known by its folder, its Message-ID and the SHA-256 sum of its headers as
-;;;; written when the mailbox was read, which stay the same each time it is
+;;;; known by its folder, its Message-ID and the SHA-256 sum of the properties
+;;;; the mailbox holds that tell it apart, which stay the same each time it is
 ;;;; read; the numbers its files are named by do not, as they follow the order
-;;;; of the folder and whether deleted items are read. Each change is a line
+;;;; of the folder and whether deleted items are read. Labels kept by the sum
+;;;; of its headers as written, as they were up to version 3 of the reader,
+;;;; are carried over when the mailbox is next read. Each change is a line
 ;;;; added to the file in the background. A line beginning @ tells what the
 ;;;; file is for, so that the label manager can show it: the mailbox's file
 ;;;; name, where it was last opened, its size, its sum and when its labels last
@@ -31,20 +33,59 @@ nothing is left."
   (let ((label (string-trim " " (substitute #\Space #\, (one-line text)))))
     (and (plusp (length label)) label)))
 
-(defun mailbox-message-identity (part folder)
-  "What a message of a mailbox, PART (MIME-READ) in FOLDER, is known by from one
-reading of the mailbox to the next: its folder, its Message-ID (empty when it
-has none) and the SHA-256 sum of its headers as written, apart by tabs, each
-of the first two on one line (ONE-LINE, which leaves no tab); a Message-ID
-longer than *MAILBOX-ID-MOST* characters, which no mail program writes, as
-sha256: and its sum. Two messages of one folder alike in all three are told
-apart by their order (MAILBOX-NUMBER-IDENTITIES)."
-  (let* ((header (mime-header part "message-id"))
-         (id (if header (one-line header) "")))
+(defun mailbox-identity (folder id sum)
+  "The identity of a message (MAILBOX-MESSAGE-IDENTITY) of FOLDER, its
+Message-ID ID (NIL or empty when it has none) and SUM, a SHA-256 sum in
+hexadecimal: the three apart by tabs, the first two each on one line
+\(ONE-LINE, which leaves no tab), a Message-ID longer than *MAILBOX-ID-MOST*
+characters, which no mail program writes, as sha256: and its sum."
+  (let ((id (if id (one-line id) "")))
     (format nil "~a~c~a~c~a" (one-line folder) #\Tab
             (if (> (length id) *mailbox-id-most*) (format nil "sha256:~a" (octets-sha256 (string-octets id))) id)
-            #\Tab
-            (octets-sha256 (mime-part-octets part) :start (mime-part-start part) :end (mime-part-header-end part)))))
+            #\Tab sum)))
+
+(defparameter *mailbox-identity-properties*
+  '(#x007D001F #x007D001E #x300B0102 #x1035001F #x1035001E #x00390040 #x0E060040 #x30070040 #x0037001F #x0037001E
+    #x0042001F #x0042001E #x0065001F #x0065001E #x0C1A001F #x0C1A001E #x0C1F001F #x0C1F001E #x0E04001F #x0E04001E
+    #x0E03001F #x0E03001E #x0E02001F #x0E02001E #x001A001F #x001A001E)
+  "The properties of a message whose values, as its mailbox holds them, the
+sum in its identity is made of (MAILBOX-MESSAGE-IDENTITY): its internet
+headers, its search key, Message-ID, times sent, delivered and made, subject,
+sender, recipients' names and class.")
+
+(defun mailbox-message-identity (message folder)
+  "What a message of a mailbox, MESSAGE (a PST-MESSAGE) in FOLDER, is known by
+from one reading of the mailbox to the next (MAILBOX-IDENTITY): its folder,
+its Message-ID and the SHA-256 sum of the values of its properties named in
+*MAILBOX-IDENTITY-PROPERTIES* as the mailbox holds them, each after its tag
+and its length, four octets each. Two messages of one folder alike in all
+three are told apart by their order (MAILBOX-NUMBER-IDENTITIES)."
+  (let ((properties (pst-message-properties message)))
+    (mailbox-identity folder (item-text properties #x1035)
+                      (octets-sha256 (pst-join (loop for tag in *mailbox-identity-properties*
+                                                     for value = (pst-value properties tag)
+                                                     when (vectorp value)
+                                                       collect (pst-number tag 4)
+                                                       and collect (pst-number (length value) 4)
+                                                       and collect value))))))
+
+(defun mailbox-header-identity (part folder &key earlier)
+  "What the message PART (MIME-READ) in FOLDER is known by when the mailbox
+gives no properties of it: its folder, the Message-ID of its headers and the
+SHA-256 sum of its headers as written, the empty line ending them among them
+\(MAILBOX-IDENTITY). With EARLIER, what a message written of a mailbox was
+known by up to version 3 of the mailbox's reader (*MAILBOX-WRITTEN-VERSION*),
+which wrote no empty line after the headers of a message in parts: the sum
+of a message in parts then leaves its empty line out. PART is taken to be as
+that reader wrote it, its lines ending in line feeds alone."
+  (let* ((octets (mime-part-octets part))
+         (end (mime-part-header-end part))
+         (end (if (and earlier (uiop:string-prefix-p "multipart/" (mime-part-type part))
+                       (> end (1+ (mime-part-start part))) (= 10 (aref octets (1- end))) (= 10 (aref octets (- end 2))))
+                  (1- end)
+                  end)))
+    (mailbox-identity folder (mime-header part "message-id")
+                      (octets-sha256 octets :start (mime-part-start part) :end end))))
 
 (defun mailbox-identity-p (text)
   "True when TEXT may be the identity of a message of a mailbox as its
@@ -66,15 +107,40 @@ written in the labels journal as it is."
   "Give each message of FOLDERS, each (NAME . ITEMS), whose identity an earlier
 message of the mailbox has already (a Message-ID forged or copied, headers
 alike) a number after it, 2 for the second, 3 for the third, in the order
-they were written, so that no two share labels."
-  (let ((seen (make-hash-table :test 'equal)))
+they were written, so that no two share labels; the same for the identities
+they had before (MAILBOX-ITEM-EARLIER)."
+  (let ((seen (make-hash-table :test 'equal)) (earlier (make-hash-table :test 'equal)))
+    (flet ((numbered (identity table)
+             (and identity
+                  (let ((count (incf (gethash identity table 0))))
+                    (if (> count 1) (format nil "~a~c~d" identity #\Tab count) identity)))))
+      (loop for (nil . items) in folders
+            do (dolist (item items)
+                 (setf (mailbox-item-identity item) (numbered (mailbox-item-identity item) seen)
+                       (mailbox-item-earlier item) (numbered (mailbox-item-earlier item) earlier)))))))
+
+(defun mailbox-carry-labels (folders table)
+  "Move the labels in TABLE (MAILBOX-READ-LABELS) on the identity each message
+of FOLDERS, each (NAME . ITEMS), had up to version 3 of the mailbox's reader
+\(MAILBOX-ITEM-EARLIER) to its identity now, after those it has there already.
+Returns the journal's lines saying so, each label taken off the one and, when
+the message had not got it, put on the other, so that labels kept then are
+kept still. Each message's earlier identity is then forgotten. Time grows with
+the messages."
+  (let ((lines '()))
     (loop for (nil . items) in folders
           do (dolist (item items)
-               (let ((identity (mailbox-item-identity item)))
-                 (when identity
-                   (let ((count (incf (gethash identity seen 0))))
-                     (when (> count 1)
-                       (setf (mailbox-item-identity item) (format nil "~a~c~d" identity #\Tab count))))))))))
+               (let* ((identity (mailbox-item-identity item))
+                      (earlier (shiftf (mailbox-item-earlier item) nil))
+                      (labels (and earlier identity (not (equal earlier identity)) (gethash earlier table))))
+                 (when labels
+                   (let* ((had (gethash identity table))
+                          (new (remove-if (lambda (label) (member label had :test #'string=)) labels)))
+                     (setf (gethash identity table) (append had new))
+                     (remhash earlier table)
+                     (dolist (label labels) (push (mailbox-label-line "-" label earlier) lines))
+                     (dolist (label new) (push (mailbox-label-line "+" label identity) lines)))))))
+    (nreverse lines)))
 
 (defun mailbox-replay-labels (lines)
   "The labels LINES of a mailbox's journal leave (a list of lines, or a function
@@ -142,6 +208,23 @@ a message breaks the line."
           (loop for (field . more) on (uiop:split-string identity :separator (string #\Tab))
                 collect (one-line field) when more collect #\Tab)))
 
+(defun mailbox-table-label-lines (table &optional give)
+  "The journal's lines putting on every label of TABLE, from each message's
+identity to its labels (MAILBOX-REPLAY-LABELS), each message's in the order
+they were put on (MAILBOX-LABEL-LINE): GIVE called with each in turn, or,
+without GIVE, a list of them."
+  (if give
+      (maphash (lambda (identity labels) (dolist (label labels) (funcall give (mailbox-label-line "+" label identity))))
+               table)
+      (let ((lines '()))
+        (mailbox-table-label-lines table (lambda (line) (push line lines)))
+        (nreverse lines))))
+
+(defun mailbox-sum-start (sum)
+  "The first eight characters of SUM, a SHA-256 sum, as a list names a
+mailbox by when it shows no more of it."
+  (subseq sum 0 (min 8 (length sum))))
+
 (defparameter *mailbox-journal-slack* 256
   "How many lines a labels journal may hold beyond twice the labels it leaves
 before it is written again with those alone.")
@@ -154,11 +237,7 @@ on, as a function of GIVE; and how many they are. What the journal is written
 again with (STATE-JOURNAL-COMPACT :PIECES T)."
   (let* ((table (mailbox-replay-labels lines)) (count 0))
     (maphash (lambda (identity labels) (declare (ignore identity)) (incf count (length labels))) table)
-    (values (lambda (give)
-              (maphash (lambda (identity labels)
-                         (dolist (label labels) (funcall give (mailbox-label-line "+" label identity))))
-                       table))
-            count)))
+    (values (lambda (give) (mailbox-table-label-lines table give)) count)))
 
 (defparameter *mailbox-with-deleted-ending* ".with-deleted"
   "What a labels journal's name ends in when it is the one kept while deleted
@@ -240,11 +319,7 @@ too."
     (keep-state-journal-lines (mailbox-labels-path job) lines
                               :buffer (job-buffer job) :meta (lambda () (mailbox-meta-line job))
                               :base (and (eq before :beside)
-                                         (lambda ()
-                                           (loop for identity being the hash-keys of (mailbox-job-labels job)
-                                                   using (hash-value labels)
-                                                 nconc (loop for label in labels
-                                                             collect (mailbox-label-line "+" label identity)))))
+                                         (lambda () (mailbox-table-label-lines (mailbox-job-labels job))))
                               :on-failure (lambda (words) (message "The labels were not kept: ~a" words)))))
 
 (defun mailbox-item-labels (job item)

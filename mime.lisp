@@ -113,11 +113,14 @@ and true when the headers were cut short, past *MIME-HEADER-LIMIT* of them or
   "TEXT, a header's value such as text/plain; charset=\"utf-8\", as two
 values: what comes before its first ; in lower case, and its parameters,
 each (NAME . VALUE), NAME in lower case, a value given in parts or in a
-charset of its own (name*0*=utf-8''%C3%A9...) put together and decoded. A
-part numbered with more than four digits is no part, and is not read as one."
+charset of its own (name*0*=utf-8''%C3%A9...) put together and decoded.
+These come first, so that one is found before a plain parameter of the same
+name, the stand-in a mail program adds for readers that know only plain ones
+\(RFC 2231, RFC 6266 4.3). A part numbered with more than four digits is no
+part, and is not read as one."
   (let* ((parts (mime-split-parameters text))
          (head (string-downcase (string-trim *mime-blanks* (or (first parts) ""))))
-         (plain '()) (pieces '()))
+         (plain '()) (pieces '()) (joined '()))
     (dolist (part (rest parts))
       (let ((equals (position #\= part)))
         (when equals
@@ -153,8 +156,20 @@ part numbered with more than four digits is no part, and is not read as one."
                              (setf charset (subseq value 0 first) value (subseq value (1+ second))))))))
                    (loop for b across (if encoded (percent-decoded-octets value) (string-octets value))
                          do (vector-push-extend b octets))))
-        (push (cons name (charset-text (coerce octets '(simple-array (unsigned-byte 8) (*))) charset)) plain)))
-    (values head (nreverse plain))))
+        (push (cons name (charset-text (coerce octets '(simple-array (unsigned-byte 8) (*))) charset)) joined)))
+    (values head (nreconc joined (nreverse plain)))))
+
+(defun mail-address-in (text)
+  "The first address in TEXT, a header's value, written name@place: the run of
+characters around its first @ that has some on either side, up to white
+space, <, > or \" each way; NIL when there is none."
+  (flet ((allowed (c) (not (member c '(#\< #\> #\" #\Space #\Tab #\Newline #\Return #\Page)))))
+    (loop for at = (position #\@ text) then (position #\@ text :start (1+ at))
+          while at
+          do (let ((start (or (position-if-not #'allowed text :end at :from-end t) -1))
+                   (end (or (position-if-not #'allowed text :start (1+ at)) (length text))))
+               (when (and (< (1+ start) at) (> end (1+ at)))
+                 (return (subseq text (1+ start) end)))))))
 
 (defun mime-split-parameters (text)
   "TEXT split at each ; not within double quotes."
@@ -303,18 +318,27 @@ line and holding whole characters."
           (flush)
           (format nil "~{~a~^ ~}" (nreverse words))))))
 
+(defun mime-quoted-string (text)
+  "TEXT as a quoted string of a header (RFC 5322 3.2.4): between double
+quotes, each double quote and backslash in it after a backslash, so that a
+reader takes it back as it is."
+  (format nil "\"~a\"" (cl-ppcre:regex-replace-all "([\"\\\\])" text "\\\\\\1")))
+
 (defun mime-parameter (name value)
   "The parameter NAME of a header, given VALUE, as written after a ; of its
-line: NAME=\"VALUE\" when VALUE is printable ASCII, else with VALUE in UTF-8
-percent-encoded (RFC 2231), NAME*=utf-8''..."
+line: NAME=\"VALUE\" when VALUE is printable ASCII (MIME-QUOTED-STRING), else
+with VALUE in UTF-8 percent-encoded (RFC 2231), NAME*=utf-8''..."
   (if (mime-ascii-p value)
-      (format nil "~a=\"~a\"" name (cl-ppcre:regex-replace-all "([\"\\\\])" value "\\\\\\1"))
+      (format nil "~a=~a" name (mime-quoted-string value))
       (format nil "~a*=utf-8''~a" name (percent-encoded value :safe "-._~"))))
 
 (defun mime-header-line (name value)
   "The header NAME with VALUE as a line of mail, folded before a space where
 it would pass 78 characters, ended by a line feed; a line break in VALUE
-made a space."
+made a space. Encoded words (MIME-ENCODE-WORDS) are apart by spaces and so
+folded between; a word with no space in it longer than a line, such as a
+long address or link, is kept whole on its own line, as folding within it
+would change it."
   (let ((words (uiop:split-string (substitute-if #\Space (lambda (c) (member c '(#\Return #\Newline))) value)
                                   :separator " "))
         (column (+ 2 (length name))))
@@ -544,7 +568,8 @@ that is not text, nor the text shown, nor a text another way of saying it."
 
 (defun mail-date-time (text)
   "The universal time a mail's date TEXT (Tue, 7 Oct 2026 09:15:00 +1300)
-says, or NIL when it cannot be read as one."
+says, or NIL when it cannot be read as one or is outside 1900 to 9999 in
+universal time (MAIL-TIME-P)."
   (multiple-value-bind (match groups)
       (cl-ppcre:scan-to-strings (load-time-value
                                  (cl-ppcre:create-scanner
@@ -565,10 +590,11 @@ says, or NIL when it cannot be read as one."
                             (t (or (cdr (assoc z *mail-zones* :test #'string-equal)) 0)))))
               (offset (* (signum zone) (+ (* 3600 (floor (abs zone) 100)) (* 60 (mod (abs zone) 100))))))
          (and (valid-date-p year month day) (<= 1900 year 9999)
-              (- (encode-universal-time (if (aref groups 5) (parse-integer (aref groups 5)) 0)
-                                        (parse-integer (aref groups 4))
-                                        (parse-integer (aref groups 3)) day month year 0)
-                 offset)))))))
+              (let ((time (- (encode-universal-time (if (aref groups 5) (parse-integer (aref groups 5)) 0)
+                                                    (parse-integer (aref groups 4))
+                                                    (parse-integer (aref groups 3)) day month year 0)
+                             offset)))
+                (and (mail-time-p time) time))))))))
 
 ;;; A message read
 
@@ -587,11 +613,12 @@ besides those every message shows; and those the reading of a mailbox adds,
 what it found wrong in the message (X-Tuatara-Reading-Note), as readpst
 added its own (X-libpst-...).")
 
-(defun mime-mail (part &key (depth 0) own)
+(defun mime-mail (part &key (depth 0) own brief)
   "The MAIL the internet mail PART (MIME-READ) is: its headers, its body (its
-plain text, else its HTML read as text), its HTML, its attachments, a message
-among them read as one to a depth of *OUTLOOK-NESTING-LIMIT*, and its headers
-whole. OWN when the mail is one the mailbox reader wrote: only then is an
+plain text, else its HTML read as text, from no more of it than
+MAIL-BODY-MOST allows, BRIEF for a preview), its HTML, its attachments, a
+message among them read as one to a depth of *OUTLOOK-NESTING-LIMIT*, and its
+headers whole. OWN when the mail is one the mailbox reader wrote: only then is an
 X-Tuatara-Reading-Note shown as a reading note, else by its own name, as any
 header a sender may write."
   (flet ((header (name) (let ((value (mime-header part name))) (and value (mime-decode-words value)))))
@@ -620,8 +647,9 @@ header a sender may write."
               do (mail-detail mail name (mime-decode-words value)))
       (when body
         (if (string= (mime-part-type body) "text/html")
-            (setf (mail-body mail) (html-text (mime-part-text body)) (mail-body-kind mail) :html)
-            (setf (mail-body mail) (mime-part-text body) (mail-body-kind mail) :plain)))
+            (setf (mail-body mail) (html-text (mime-part-text body :most (mail-body-most brief)))
+                  (mail-body-kind mail) :html)
+            (setf (mail-body mail) (mime-part-text body :most (mail-body-most brief)) (mail-body-kind mail) :plain)))
       (let ((html (mime-text-part leaves "text/html")))
         (when html (setf (mail-html mail) (lambda () (mime-part-text html)))))
       (when (and (null (mime-part-parts part)) (uiop:string-prefix-p "multipart/" (mime-part-type part)))
@@ -641,9 +669,10 @@ header a sender may write."
                                (and nested
                                     (let ((subject (mime-header nested "subject")))
                                       (and subject (mime-decode-words subject))))
-                               (format nil "part ~d (~a)" count (mime-part-type leaf)))
+                               (mail-unnamed-attachment count (mime-part-type leaf)))
                      :mime (mime-part-type leaf) :content-id (mime-header leaf "content-id")
-                     :message (and nested (< depth *outlook-nesting-limit*) (mime-mail nested :depth (1+ depth)))
+                     :message (and nested (< depth *outlook-nesting-limit*)
+                                   (mime-mail nested :depth (1+ depth) :brief brief))
                      :part (and (not nested) leaf)
                      :why (and nested
                                (>= depth *outlook-nesting-limit*)
@@ -652,9 +681,10 @@ header a sender may write."
       (setf (mail-attachments mail) (nreverse (mail-attachments mail)))
       mail)))
 
-(defun eml-read (octets)
-  "The MAIL a saved internet mail's OCTETS hold (MIME-MAIL)."
-  (mime-mail (mime-read octets)))
+(defun eml-read (octets &key brief)
+  "The MAIL a saved internet mail's OCTETS hold (MIME-MAIL), BRIEF for a
+preview."
+  (mime-mail (mime-read octets) :brief brief))
 
 ;;; HTML read as text
 

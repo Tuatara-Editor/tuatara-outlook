@@ -877,6 +877,19 @@ an Outlook item, or NIL, and FOLDER the path of its folder."
     (write-test-octets (ensure-directories-exist path) octets)
     (outlook::mailbox-write-message-data (namestring path) octets msg folder)))
 
+(define-test (outlook message-too-large-for-its-json-leaves-no-pieces)
+  ;; the pieces of a message whose JSON is past *MAIL-DATA-MESSAGE-MOST* are taken back, not left in the file
+  (let ((text (format nil "Subject: Kea~%~%~a~%" (make-string 20000 :initial-element #\k)))
+        (sizes '()))
+    (dolist (most (list (* 16 1024 1024) 10))
+      (with-test-directory (dir)
+        (let ((path (merge-pathnames "1.eml" dir))
+              (outlook::*mail-data-message-most* most))
+          (put-test-message path text)
+          (push (length (tuatara:file-octets (outlook::mail-data-path path))) sizes))))
+    (true (> (second sizes) 35000))
+    (true (< (first sizes) 25000))))
+
 (define-test (outlook mailbox-keys-as-every-list)
   ;; a mailbox opens, steps and marks with the keys of every list, by Tuatara's own commands
   (let ((map (tuatara.modes:mode-keymap 'outlook::outlook-mailbox-mode)))
@@ -1453,6 +1466,191 @@ sum SUM."
              (is equal '("ruru" "kea") (gethash two table))
              (is equal meta read)))
       (tuatara:remove-file path))))
+
+(defun pst-test-quoted-message (i)
+  "A message for the tests to write, numbered I: no internet headers, so that its headers are made of its
+properties, a sender's name holding a backslash and double quotes and a recipient's ending in a backslash; for
+I 1, an attachment, so that it is written in parts."
+  (outlook::make-pst-message
+   :properties (list (outlook::pst-property #x001A001F "IPM.Note") (outlook::pst-property #x0037001F "Carried labels")
+                     (outlook::pst-property #x0042001F "CORP\\jsmith \"J\"")
+                     (outlook::pst-property #x0065001F "j@example.org") (outlook::pst-property #x0064001F "SMTP")
+                     (outlook::pst-property #x00390040
+                                            (outlook::pst-filetime (encode-universal-time 0 15 9 30 4 2026 0)))
+                     (outlook::pst-property #x1035001F (format nil "<carry~d@example.org>" i))
+                     (outlook::pst-property #x1000001F "Hello"))
+   :recipients (list (list (outlook::pst-property #x3001001F "Smith\\")
+                           (outlook::pst-property #x3003001F "s@example.org")
+                           (outlook::pst-property #x3002001F "SMTP") (outlook::pst-property #x0C150003 1)))
+   :attachments (and (= i 1) (list (list (outlook::pst-property #x37010102 (tuatara:string-octets "abc"))
+                                         (outlook::pst-property #x3707001F "a.txt"))))))
+
+(define-test (outlook item-address-quotes-names)
+  ;; a backslash and a double quote of a name are escaped in its quoted string, as RFC 5322 reads one
+  (is string= "\"CORP\\\\jsmith \\\"J\\\"\" <j@x.org>" (outlook::item-address "CORP\\jsmith \"J\"" "j@x.org"))
+  (is string= "\"Smith\\\\\" <s@x.org>" (outlook::item-address "Smith\\" "s@x.org")))
+
+(define-test (outlook mailbox-identity-of-what-the-mailbox-holds)
+  ;; a message is known by what the mailbox holds of it, not by how its headers are written
+  (with-test-directory (dir)
+    (let ((pst (tuatara:call-with-free-file
+                (namestring dir) "carry.pst"
+                (lambda (fd path)
+                  (outlook::write-pst fd path "Tests" (list (cons '("Inbox") (list 0 1)))
+                                      :each #'pst-test-quoted-message)
+                  path)))
+          ;; what the reader of version 3 knew the messages by: the sums of their headers as it wrote them
+          (before (loop for (i sum) in '((0 "c1356cb600a378d128ae426088a612f2ebac573d00d11a951822d76e69751dbf")
+                                         (1 "751ce519604005356f24121d95c417dad063b86789a5693aeadc2dbe6142e167"))
+                        collect (format nil "Tests/Inbox~c<carry~d@example.org>~c~a" #\Tab i #\Tab sum))))
+      (flet ((read-items (out)
+               (multiple-value-bind (list job) (pst-test-mailbox (merge-pathnames out dir) pst)
+                 (tuatara.buffer:kill-buffer list)
+                 (values (cdr (first (outlook::mailbox-job-folders job))) job))))
+        (multiple-value-bind (items job) (read-items "one/")
+          ;; what they were known by is kept for the carry only; the labels carried below prove it was right
+          (is equal '(nil nil) (mapcar #'outlook::mailbox-item-earlier items))
+          (let ((identities (mapcar #'outlook::mailbox-item-identity items))
+                (journal (outlook::mailbox-labels-path job)))
+            (is equal '("<carry0@example.org>" "<carry1@example.org>")
+                (mapcar (lambda (identity) (second (uiop:split-string identity :separator (string #\Tab))))
+                        identities))
+            ;; headers written otherwise: the same identity
+            (let* ((message (pst-test-quoted-message 0))
+                   (eml (outlook::item-eml message))
+                   (other (concatenate '(vector (unsigned-byte 8))
+                                       (tuatara:string-octets (format nil "X-Other: 1~%")) eml)))
+              (is = 1 (length (remove-duplicates
+                               (loop for (name . octets) in (list (cons "a.eml" eml) (cons "b.eml" other))
+                                     for path = (merge-pathnames name dir)
+                                     do (write-test-octets path octets)
+                                        (outlook::mailbox-write-message-data (namestring path) octets nil
+                                                                             "Tests/Inbox" :message message)
+                                     collect (outlook::mailbox-item-identity
+                                              (outlook::mailbox-item-of (namestring path) name)))
+                               :test #'string=))))
+            ;; labels kept by what they were known by before are carried over, the journal told so
+            (unwind-protect
+                 (progn
+                   (tuatara:state-journal-append journal (list (outlook::mailbox-label-line "+" "kept" (first before))
+                                                               (outlook::mailbox-label-line "+" "too" (second before))))
+                   (multiple-value-bind (items job) (read-items "three/")
+                     (is equal '(("kept") ("too")) (mapcar (lambda (item) (outlook::mailbox-item-labels job item)) items))
+                     (false (gethash (first before) (outlook::mailbox-job-labels job))))
+                   (let ((table (outlook::mailbox-replay-labels (tuatara:state-journal-lines journal))))
+                     (is equal '(("kept") ("too")) (mapcar (lambda (identity) (gethash identity table)) identities))
+                     (is = 2 (hash-table-count table))))
+              (tuatara:remove-file journal))))))))
+
+(define-test (outlook mailbox-dates-at-the-ends-of-time)
+  ;; a date whose zone takes it before 1900 or past 9999 is no date: the message is listed, its time left out
+  (false (outlook::mail-date-time "Mon, 1 Jan 1900 00:00:00 +1400"))
+  (false (outlook::mail-date-time "Fri, 31 Dec 9999 23:00:00 -1200"))
+  (false (outlook::filetime-universal-time 100000000000))
+  (is = 0 (outlook::mail-date-time "Mon, 1 Jan 1900 00:00:00 +0000"))
+  (with-test-directory (dir)
+    (loop for date in '("Mon, 1 Jan 1900 00:00:00 +1400" "Fri, 31 Dec 9999 23:00:00 -1200")
+          for n from 1
+          for path = (merge-pathnames (format nil "~d.eml" n) dir)
+          do (put-test-message path (format nil "Date: ~a~%Subject: Odd date~%~%a~%" date))
+             (let ((item (outlook::mailbox-item-of (namestring path) (format nil "~d.eml" n))))
+               (is string= "Odd date" (outlook::mailbox-item-subject item))
+               (false (outlook::mailbox-item-sent item))))))
+
+(define-test (outlook msg-several-values-read-back)
+  ;; properties of several values written into an Outlook item are read back whole, and shown one value a field
+  (let* ((kea (outlook::pst-text "kea")) (tui (outlook::pst-text "tūī"))
+         (strings (outlook::pst-join (list (outlook::pst-number 2 4) (outlook::pst-number 12 4)
+                                           (outlook::pst-number (+ 12 (length kea)) 4) kea tui)))
+         (longs (outlook::pst-join (list (outlook::pst-number 7 4) (outlook::pst-number 9 4))))
+         (message (outlook::make-pst-message
+                   :properties (list (outlook::pst-property #x0037001F "Subject")
+                                     (cons #x1234101F strings) (cons #x12351003 longs))))
+         (octets (outlook::msg-write message))
+         (cfb (outlook::cfb-read octets))
+         (back (outlook::msg-pst-message cfb (aref (outlook::cfb-entries cfb) 0))))
+    (is equalp strings (outlook::pst-value (outlook::pst-message-properties back) #x1234101F))
+    (is equalp longs (outlook::pst-value (outlook::pst-message-properties back) #x12351003))
+    (let ((fields (outlook::msg-fields octets)))
+      (is equal '("kea" "tūī") (loop for (name . text) in fields when (string= name "0x1234") collect text))
+      (is equal '("7" "9") (loop for (name . text) in fields when (string= name "0x1235") collect text)))))
+
+(define-test (outlook mime-parameter-extended-before-plain)
+  ;; a name given both plain and in RFC 2231's form is read in the second, whichever comes first
+  (dolist (text '("attachment; filename=\"fallback.txt\"; filename*=utf-8''%E2%82%AC.txt"
+                  "attachment; filename*=utf-8''%E2%82%AC.txt; filename=\"fallback.txt\""))
+    (is string= "€.txt" (cdr (assoc "filename" (nth-value 1 (outlook::mime-parameters text)) :test #'string=)))))
+
+(define-test (outlook unnamed-attachments-named-alike)
+  ;; an attachment that gives no name is called by its number from 1, from an Outlook item or from mail
+  (let* ((message (outlook::make-pst-message
+                   :properties (list (outlook::pst-property #x0037001F "Subject"))
+                   :attachments (list (list (outlook::pst-property #x37010102 (tuatara:string-octets "abc"))
+                                            (outlook::pst-property #x370E001F "text/plain")))))
+         (from-msg (outlook::msg-read (outlook::msg-write message)))
+         (from-eml (outlook::eml-read (outlook::item-eml message))))
+    (is equal '("attachment 1 (text/plain)")
+        (mapcar #'outlook::mail-attachment-name (outlook::mail-attachments from-msg)))
+    (is equal '("attachment 1")
+        (mapcar #'outlook::mail-attachment-name (outlook::mail-attachments from-eml)))))
+
+(define-test (outlook many-names-in-linear-time)
+  ;; a message of 9,999 headers of their own names, and one of 30,000 named properties, read in a moment
+  (with-test-directory (dir)
+    (let* ((text (with-output-to-string (out)
+                   (format out "Subject: Many~%")
+                   (dotimes (i 9998) (format out "X-Name-~d: v~%" i))
+                   (format out "~%a~%")))
+           (path (merge-pathnames "1.eml" dir))
+           (start (get-internal-real-time)))
+      (put-test-message path text)
+      (true (< (- (get-internal-real-time) start) (floor internal-time-units-per-second 4)))
+      (is string= "Many" (outlook::mailbox-item-subject (outlook::mailbox-item-of (namestring path) "1.eml")))))
+  (let ((names (make-hash-table))
+        (properties (loop for id from #x8000 below (+ #x8000 30000) collect (list (ash id 16)))))
+    (loop for id from #x8000 below (+ #x8000 30000) do (setf (gethash id names) (format nil "n~d" id)))
+    (sb-int:encapsulate 'outlook::pst-names 'many (lambda (function file) (declare (ignore function file)) names))
+    (unwind-protect
+         (let ((start (get-internal-real-time)))
+           (is = 30000 (length (outlook::pst-names-used nil (list properties properties))))
+           (true (< (- (get-internal-real-time) start) (floor internal-time-units-per-second 2))))
+      (sb-int:unencapsulate 'outlook::pst-names 'many))))
+
+(define-test (outlook msg-string-held-both-ways-kept-once)
+  ;; an Outlook item holding a subject in Unicode and in its code page goes into a mailbox once, in Unicode
+  (let* ((message (outlook::make-pst-message
+                   :properties (list (cons #x0037001E (tuatara:string-octets "eight"))
+                                     (outlook::pst-property #x0037001F "Unicode"))))
+         (cfb (outlook::cfb-read (outlook::msg-write message)))
+         (back (outlook::msg-pst-message cfb (aref (outlook::cfb-entries cfb) 0)))
+         (subjects (remove #x0037 (outlook::pst-message-properties back)
+                           :key (lambda (property) (ldb (byte 16 16) (car property))) :test-not #'=)))
+    (is = 1 (length subjects))
+    (is equalp (outlook::pst-text "Unicode") (cdr (first subjects)))))
+
+(define-test (outlook cfb-empty-storage-written)
+  ;; a storage with nothing in it is written and read back
+  (let ((cfb (outlook::cfb-read (outlook::cfb-write (list (list "empty") (cons "stream" (tuatara:string-octets "a")))))))
+    (is equal '("empty" "stream")
+        (sort (mapcar #'outlook::cfb-entry-name (outlook::cfb-children cfb (aref (outlook::cfb-entries cfb) 0)))
+              #'string<))))
+
+(define-test (outlook item-eml-in-parts-ends-its-headers)
+  ;; a message written in parts has an empty line between its headers and its body, as RFC 5322 has it
+  (let ((text (tuatara:octets-string (outlook::item-eml (pst-test-quoted-message 1)))))
+    (has text (format nil "boundary=\"=_tuatara_0\"~%~%--=_tuatara_0~%"))))
+
+(define-test (outlook preview-reads-the-start-of-the-text)
+  ;; a preview of a saved mail or an Outlook item decodes no more of its text than it shows the start of
+  (let* ((long (make-string (* 200 1024) :initial-element #\k))
+         (eml (tuatara:string-octets (format nil "Subject: Long~%~%~a~%" long)))
+         (msg (outlook::msg-write (outlook::make-pst-message
+                                   :properties (list (outlook::pst-property #x0037001F "Long")
+                                                     (outlook::pst-property #x1000001F long))))))
+    (dolist (read (list #'outlook::eml-read #'outlook::msg-read))
+      (let ((octets (if (eq read #'outlook::eml-read) eml msg)))
+        (true (<= (length (outlook::mail-body (funcall read octets :brief t))) outlook::*mail-data-brief-most*))
+        (true (>= (length (outlook::mail-body (funcall read octets))) (length long)))))))
 
 (defun mailbox-test-meta (sum)
   "What the journal of the mailbox SUM tells of the mailbox (MAILBOX-JOURNAL-META)."
@@ -2121,6 +2319,23 @@ picture; and a message of neither."
                                      (has text "Kea survey results")
                                      (has text "kea.png")
                                      (has text "Twelve kea"))))
+      ;; the rest of the file is read from its start, wherever the descriptor stands
+      (tuatara.io:call-with-file path
+                                 (lambda (fd name size)
+                                   (sb-posix:lseek fd 100 sb-posix:seek-set)
+                                   (let ((text (outlook::outlook-preview-text
+                                                fd name size :ole (tuatara.io:read-fd-start fd name size 100))))
+                                     (has text "Kea survey results")
+                                     (has text "Twelve kea"))))
+      ;; a preview asked to stop ends in the read of the rest of the file, nothing shown
+      (tuatara.io:call-with-file path
+                                 (lambda (fd name size)
+                                   (let ((tuatara.runtime::*work-cancel* (list t)))
+                                     (true (typep (handler-case (outlook::outlook-preview-text
+                                                                 fd name size :ole
+                                                                 (tuatara.io:read-fd-start fd name size 100))
+                                                    (tuatara.runtime:job-stopped (c) c))
+                                                  'tuatara.runtime:job-stopped)))))
       ;; shown from a list opened safely, the item is not parsed in the editor
       (let ((list (tuatara.buffer:make-buffer "*safe list*" :text "")))
         (setf (tuatara.io:safe-visit-p list) t)
@@ -2869,7 +3084,8 @@ out, an attached message's too, and Attachments/NAME, an attachment's contents) 
           (with-evidence-directories ((list evidence))
             (let ((export (outlook::make-mailbox-export-job list (outlook::mailbox-export-items list) evidence "pst"
                                                             "kea.pst" (outlook::mailbox-export-folders
-                                                                       list (outlook::mailbox-export-items list)))))
+                                                                       list (outlook::mailbox-export-items list))
+                                                            (outlook::mailbox-job-directory job))))
               (fail (outlook::mailbox-export-pst-work export))
               (is equal '() (tuatara.io:directory-entries evidence)))))
         (tuatara.buffer:kill-buffer list)))))
@@ -4790,7 +5006,11 @@ mailbox's reader, shut in, runs in a Tuatara of its own and parses there."
                   (true (uiop:string-prefix-p "From " text))
                   (has text "Subject: Kea survey 0")))
               (let ((pst (outlook::make-mailbox-export-job list items copies "pst" "copy.pst"
-                                                           (outlook::mailbox-export-folders list items))))
+                                                           (outlook::mailbox-export-folders list items)
+                                                           (outlook::mailbox-job-directory
+                                                            (tuatara.buffer:buffer-local list 'outlook::mailbox-job)))))
+                ;; the list's reading forgotten while the job runs: the job has all it needs
+                (setf (tuatara.buffer:buffer-local list 'outlook::mailbox-job) nil)
                 ;; copied under a name taken in one step: nothing there is taken away, before or after
                 (let ((removed '()))
                   (sb-int:encapsulate 'tuatara:remove-file 'watched
@@ -4815,7 +5035,9 @@ mailbox's reader, shut in, runs in a Tuatara of its own and parses there."
 the editor, its index INDEX (keys and values, as JSON-OBJECT takes them) and no pieces, over what was there."
   (let ((data (outlook::mail-data-path path)))
     (when (probe-file data) (delete-file data))
-    (outlook::write-mail-data data (lambda (piece) (declare (ignore piece)) (apply #'tuatara:json-object index)))))
+    (outlook::write-mail-data data (lambda (piece place)
+                                     (declare (ignore piece place))
+                                     (apply #'tuatara:json-object index)))))
 
 (defun test-sum ()
   "A SHA-256 sum in hexadecimal, as an identity ends with."
@@ -4945,7 +5167,8 @@ the editor, its index INDEX (keys and values, as JSON-OBJECT takes them) and no 
 (defun write-hostile-test-data (path mail)
   "Write beside PATH what the reader writes of MAIL for the editor."
   (outlook::write-mail-data (outlook::mail-data-path path)
-                            (lambda (piece)
+                            (lambda (piece place)
+                              (declare (ignore place))
                               (tuatara:json-object
                                "mail" (funcall piece (tuatara:string-octets
                                                       (tuatara:json-write (outlook::mail-data-write mail piece))))))))
@@ -4998,7 +5221,8 @@ the editor, its index INDEX (keys and values, as JSON-OBJECT takes them) and no 
       (flet ((written (index &rest pieces)
                (delete-file (outlook::mail-data-path path))
                (outlook::write-mail-data (outlook::mail-data-path path)
-                                         (lambda (piece)
+                                         (lambda (piece place)
+                                           (declare (ignore place))
                                            (dolist (octets pieces) (funcall piece octets))
                                            (apply #'tuatara:json-object index))))
              (refused (&optional (what #'outlook::mail-data-read))
@@ -5040,7 +5264,7 @@ the editor, its index INDEX (keys and values, as JSON-OBJECT takes them) and no 
 
 (define-test (outlook mailbox-written-again-past-a-change)
   ;; what an earlier reader wrote, in another layout, is read again
-  (has (outlook::mailbox-cache-key "s") "reader 3"))
+  (has (outlook::mailbox-cache-key "s") "reader 4"))
 
 (define-test (outlook mailbox-copy-out-stopped)
   ;; the copy of a new mailbox into the directory asked for, stopped, returns NIL and leaves no file
@@ -5070,7 +5294,7 @@ the editor, its index INDEX (keys and values, as JSON-OBJECT takes them) and no 
            (subject (format nil "a~cb~cc" (code-char #x202E) (code-char #x2028))))
       (put-test-message path (format nil "Subject: x~%~%one~%"))
       (delete-file data)
-      (outlook::write-mail-data data (lambda (piece) (declare (ignore piece)) (tuatara:json-object)))
+      (outlook::write-mail-data data (lambda (piece place) (declare (ignore piece place)) (tuatara:json-object)))
       (is string= "{}" (subseq (tuatara:octets-string (tuatara:file-octets data)) 0 2))
       (put-test-index path "subject" subject)
       (let ((text (tuatara:octets-string (tuatara:file-octets data))))
@@ -5266,3 +5490,66 @@ the editor, its index INDEX (keys and values, as JSON-OBJECT takes them) and no 
           (true (find-if (lambda (words) (search "nothing written" words)) said) "~s" said)
           (tuatara.buffer:kill-buffer manager))
         (tuatara.buffer:kill-buffer list)))))
+
+(define-test (outlook carried-labels-join-those-of-the-new-identity)
+  ;; labels put on a message under its identity now are kept and those it had before come after them, the
+  ;; journal told so once
+  (flet ((item (identity earlier) (outlook::make-mailbox-item :identity identity :earlier earlier)))
+    (let* ((table (make-hash-table :test 'equal))
+           (items (list (item "n" "o") (item "m" "p") (item "q" "q")))
+           (folders (list (cons "F" items))))
+      (setf (gethash "o" table) '("urgent" "shared") (gethash "n" table) '("todo" "shared") (gethash "p" table) '("solo")
+            (gethash "q" table) '("same"))
+      (let ((lines (outlook::mailbox-carry-labels folders table)))
+        (is equal '("todo" "shared" "urgent") (gethash "n" table))
+        (is equal '("solo") (gethash "m" table))
+        (is equal '("same") (gethash "q" table))
+        (false (gethash "o" table))
+        (false (gethash "p" table))
+        (is equal '(nil nil nil) (mapcar #'outlook::mailbox-item-earlier items))
+        ;; replaying the journal as it was, then these lines, gives the same labels
+        (let ((replayed (outlook::mailbox-replay-labels
+                         (append (list (outlook::mailbox-label-line "+" "urgent" "o")
+                                       (outlook::mailbox-label-line "+" "shared" "o")
+                                       (outlook::mailbox-label-line "+" "todo" "n")
+                                       (outlook::mailbox-label-line "+" "shared" "n"))
+                                 lines))))
+          (is equal '("todo" "shared" "urgent") (gethash "n" replayed))
+          (false (gethash "o" replayed)))
+        ;; nothing is carried twice
+        (is equal '() (outlook::mailbox-carry-labels folders table))))))
+
+(define-test (outlook earlier-mail-is-made-as-the-old-reader-made-it)
+  ;; the headers of a message as the reader of version 3 wrote them, whatever differs now: a name's quoting, a
+  ;; date before 1900; made of the headers and the start of the structure alone, and the message itself when
+  ;; they are the same or it holds internet headers
+  (flet ((message (&key (date (encode-universal-time 0 15 9 30 4 2026 0)) (with-attachment t))
+           (let ((message (pst-test-quoted-message (if with-attachment 1 0))))
+             (setf (outlook::pst-message-properties message)
+                   (cons (outlook::pst-property #x00390040 (outlook::pst-filetime date))
+                         (remove #x00390040 (outlook::pst-message-properties message) :key #'car)))
+             message))
+         (identity-of (octets) (outlook::mailbox-header-identity (outlook::mime-read octets) "F" :earlier t)))
+    (dolist (date (list -86400 (encode-universal-time 0 15 9 30 4 2026 0)))
+      (let* ((message (message :date date))
+             (eml (outlook::item-eml message))
+             (then (let ((outlook::*item-earlier-quoting* t)) (outlook::item-eml message)))
+             (earlier (outlook::item-earlier-eml message eml nil)))
+        (is string= (identity-of then) (identity-of earlier) "~d" date)
+        (true (< (length earlier) (length eml)))
+        (when (minusp date)
+          (true (search (tuatara:string-octets "Date: ") earlier))
+          (true (search (tuatara:string-octets "1899") earlier)))))
+    ;; headers of its own, as the message holds them: the message as it is
+    (let* ((message (message))
+           (properties (outlook::pst-message-properties message)))
+      (setf (outlook::pst-message-properties message)
+            (cons (outlook::pst-property #x007D001F (format nil "From: x@example.org~%Subject: Own~%")) properties))
+      (let ((eml (outlook::item-eml message)))
+        (true (eq eml (outlook::item-earlier-eml message eml nil)))))
+    ;; nothing differs: the message as it is
+    (let* ((message (outlook::make-pst-message
+                     :properties (list (outlook::pst-property #x0037001F "Plain")
+                                       (outlook::pst-property #x1000001F "Hello"))))
+           (eml (outlook::item-eml message)))
+      (true (eq eml (outlook::item-earlier-eml message eml nil))))))

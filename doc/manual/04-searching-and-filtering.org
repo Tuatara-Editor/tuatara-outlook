@@ -40,7 +40,8 @@ narrows the list, as the pattern is typed, to the messages it matches.
 A message matches when the pattern, a regular expression, is found in any of
 its headers (all of them, not only those the list shows: =^X-Mailer:.*Outlook=,
 =^Received:.*203\.0\.113=), in the text of any of its text parts, or in an
-attachment's name. Text is decoded from base64 or quoted-printable and from its
+attachment's name; an attachment with no name is called =attachment N (type)=
+in =.msg= and =.eml= alike. Text is decoded from base64 or quoted-printable and from its
 charset, and HTML is searched as its text. Messages attached to it are looked
 through alike. Case is ignored while the pattern has no capital letter. ~M-r~
 switches to literal text.

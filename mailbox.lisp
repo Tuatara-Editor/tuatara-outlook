@@ -83,9 +83,9 @@ the same message written as an Outlook item, or NIL. MESSAGE is true for a
 message (else a contact, an appointment, written as is). SENT, FROM, SUBJECT
 and ATTACHMENTS are as written to be read. TEXT-PLACE is where what a search
 of the list looks through in it lies, WHOLE NIL when that is only a part of
-it. IDENTITY, FIELDS-PLACE and THREAD say what it is known by, where its
-fields lie and how it links to its conversation; ENVELOPE is the address an
-mbox file names it by."
+it. IDENTITY (EARLIER before), FIELDS-PLACE and THREAD say what it is known
+by, where its fields lie and how it links to its conversation; ENVELOPE is
+the address an mbox file names it by."
   (path nil :documentation "The file of MAILBOX-ITEM.")
   (msg nil :documentation "The same message as an Outlook item, written as a file, or NIL.")
   (message nil
@@ -101,6 +101,10 @@ NIL.")
   (identity nil
             :documentation "What MAILBOX-ITEM is known by from one reading of the mailbox to the next
 \(MAILBOX-MESSAGE-IDENTITY), or NIL.")
+  (earlier nil
+           :documentation "What MAILBOX-ITEM was known by up to version 3 of the mailbox's reader
+\(MAILBOX-HEADER-IDENTITY), when that is not its identity, or NIL; its labels then are carried over to its
+identity (MAILBOX-CARRY-LABELS).")
   (fields-place nil
                 :documentation "Where the fields of MAILBOX-ITEM (MAILBOX-MESSAGE-FIELDS) lie (MAIL-DATA-PLACE), or
 NIL.")
@@ -230,7 +234,7 @@ in a folded section), then their subjects."
 (defun mailbox-written-text (place)
   "The text at PLACE (MAIL-DATA-PLACE), written by the mailbox's reader
 beside a message for a search of its list: no more than four octets for each
-of *OUTLOOK-SEARCH-TEXT-LIMIT* characters and 1 megabyte (MB) more, the rest
+of *OUTLOOK-SEARCH-TEXT-LIMIT* characters and 1 mebibyte (MiB) more, the rest
 of a longer one left out; NIL when it cannot be read."
   (ignore-errors
    (octets-string (mail-data-piece place :most (+ (* 4 *outlook-search-text-limit*) (expt 2 20))))))
@@ -251,7 +255,7 @@ each no longer than 256 characters.")
 
 (defparameter *mailbox-listed-field-names-most* 10000
   "The most names of fields of the messages of one mailbox its list offers to
-its filters, in no more than 1 megabyte (MB) of names all together; those
+its filters, in no more than 1 mebibyte (MiB) of names all together; those
 found past them are not offered, and the list says so.")
 
 (defun mailbox-message-id-p (text)
@@ -346,6 +350,10 @@ more names and characters of them the table may take, allows, its car made
                                               (if (or (null identity) (mailbox-identity-p identity))
                                                   identity
                                                   (mail-data-refuse "its identity is not one")))
+                                  :earlier (let ((earlier (field "earlier" :text)))
+                                             (if (or (null earlier) (mailbox-identity-p earlier))
+                                                 earlier
+                                                 (mail-data-refuse "its earlier identity is not one")))
                                   :envelope (let ((envelope (field "envelope" :text)))
                                               (if (or (null envelope)
                                                       (and (<= (length envelope) *mailbox-id-most*)
@@ -447,12 +455,14 @@ written, then the per cent listed."
           (let ((origin (mailbox-listed-origin facts)))
             (if origin (visit-path origin) (message "Where the mailbox was is not known")))))
 
-(defparameter *mailbox-written-version* 3
+(defparameter *mailbox-written-version* 4
   "The version of what the mailbox's reader writes: raised whenever that
 changes, so that a mailbox read before is read again rather than listed from
 what an older reader wrote. 2 is the first to write beside each message all
 the editor shows of it (MAILBOX-WRITE-MESSAGE-DATA), 3 the first to write
-its text and headers as pieces of their own.")
+its text and headers as pieces of their own, 4 the first to know a message
+by its properties as the mailbox holds them (MAILBOX-MESSAGE-IDENTITY) and
+to quote a name in its headers as RFC 5322 says (ITEM-ADDRESS).")
 
 (defun mailbox-cache-key (sum)
   "What finds the messages written of the mailbox whose SHA-256 sum is SUM in
@@ -485,13 +495,16 @@ more than *MAILBOX-LINKS-MOST* earlier messages named, in 16,384 characters."
                                      'vector)
                    "index" index "source" (and source (string-downcase source))))))
 
-(defun mailbox-write-message-data (path eml msg folder)
+(defun mailbox-write-message-data (path eml msg folder &key message (earlier eml))
   "Write the new file beside the message at PATH, EML, the octets of internet
 mail written of a mailbox in FOLDER (its path from where the mailbox is
 written), holding all the editor shows of it (WRITE-MAIL-DATA): in its index,
 what its line in the list shows (its date, sender, subject and attachments
-counted), its identity (MAILBOX-MESSAGE-IDENTITY), the address an mbox file
-names it by, how it links to its conversation (MAILBOX-THREAD-OF) and its
+counted), its identity (MAILBOX-MESSAGE-IDENTITY of MESSAGE, the PST-MESSAGE
+it was written of, else MAILBOX-HEADER-IDENTITY), with MESSAGE the identity
+it had up to version 3 of the reader (MAILBOX-HEADER-IDENTITY of EARLIER, the
+message as written then, ITEM-EARLIER-EML), the address an mbox file names it
+by, how it links to its conversation (MAILBOX-THREAD-OF) and its
 fields' names; as pieces, the text a search of the list looks through in it
 \(MAILBOX-SEARCH-TEXT), its fields (MAILBOX-MESSAGE-FIELDS, with MSG, the
 octets of the same message as an Outlook item, or NIL) and the message read
@@ -502,37 +515,48 @@ The mailbox's reader does this, shut in, as it writes each message. Returns
 how many octets were written."
   (let* ((large (> (length eml) *outlook-largest-file*))
          (part (mime-read eml :end (if large (min (length eml) 65536) (length eml))))
+         (earlier (and message (if (eq earlier eml)
+                                   part
+                                   (mime-read earlier :end (if large (min (length earlier) 65536) (length earlier))))))
          (leaves (mime-leaves part))
          (body (mime-body-part leaves))
          (fields (mailbox-message-fields part msg)))
     (flet ((header (name)
              (let ((value (mime-header part name)))
-               (and value (values (mail-data-cut (one-line (mime-decode-words value)) 4096))))))
+               (and value (values (mail-data-cut (one-line (mime-decode-words value)) *mail-data-field-most*))))))
       (write-mail-data
        (mail-data-path path)
-       (lambda (piece)
+       (lambda (piece place)
          (multiple-value-bind (text whole) (mailbox-search-text part)
            (json-object "sent" (mail-date-time (mime-header part "date")) "from" (header "from")
                         "subject" (header "subject")
                         "attachments" (count-if (lambda (leaf) (mime-attachment-p leaf body)) leaves)
                         "whole" (mail-data-flag (and whole (not large)))
-                        "identity" (mailbox-message-identity part folder)
+                        "identity" (if message
+                                       (mailbox-message-identity message folder)
+                                       (mailbox-header-identity part folder))
+                        "earlier" (if earlier (mailbox-header-identity earlier folder :earlier t) :omit)
                         "envelope" (let ((address (mail-address-in (or (mime-header part "return-path")
                                                                        (mime-header part "from") ""))))
                                      (and address (<= (length address) *mailbox-id-most*) address))
                         "thread" (mailbox-thread-data (mailbox-thread-of part fields))
-                        "fields" (let ((names (remove-if-not
-                                               #'mailbox-field-name-p
-                                               (remove-duplicates (mapcar #'car fields) :test #'string=))))
-                                   (coerce (subseq names 0 (min (length names) *mailbox-field-names-most*)) 'vector))
+                        "fields" (let ((seen (make-hash-table :test 'equal)))
+                                   (coerce (loop for (name) in fields
+                                                 while (< (hash-table-count seen) *mailbox-field-names-most*)
+                                                 when (and (not (gethash name seen)) (mailbox-field-name-p name))
+                                                   do (setf (gethash name seen) t)
+                                                   and collect name)
+                                           'vector))
                         "text" (funcall piece (string-octets text))
                         "fields-text" (funcall piece (string-octets (mailbox-fields-text fields)))
                         "mail" (and (not large)
-                                    (let ((mail (mime-mail part :own t)))
+                                    (let ((mail (mime-mail part :own t))
+                                          (before (funcall place)))
                                       (when msg (mail-with-item mail msg))
                                       (let ((octets (string-octets (json-write (mail-data-write mail piece)))))
-                                        (and (<= (length octets) *mail-data-message-most*)
-                                             (funcall piece octets))))))))))))
+                                        (if (<= (length octets) *mail-data-message-most*)
+                                            (funcall piece octets)
+                                            (progn (funcall place before) nil))))))))))))
 
 (defun mailbox-write-item (file directory relative number nid record-key)
   "Read the message NID of the mailbox FILE (a PST-FILE) and write it into
@@ -559,7 +583,8 @@ counted, and how many octets."
               (incf written (mailbox-write-message-data
                              (path-join directory (format nil "~a~d.eml" relative number)) eml
                              (cdr (assoc (format nil "~d.msg" number) files :test #'string=))
-                             (string-right-trim "/" relative)))))
+                             (string-right-trim "/" relative)
+                             :message message :earlier (item-earlier-eml message eml (reverse (car notes)))))))
         (serious-condition (condition)
           (handler-case
               (put (format nil "~d.unreadable" number)
@@ -580,8 +605,8 @@ are given."
                     (string-octets (format nil "~{~a~^/~}" names)))))
 
 (defun mailbox-reader-memory ()
-  "The octets of memory the mailbox's reader shut in may take: 1 gigabyte
-\(GB) and three times *OUTLOOK-LARGEST-FILE*."
+  "The octets of memory the mailbox's reader shut in may take: 1 gibibyte
+\(GiB) and three times *OUTLOOK-LARGEST-FILE*."
   (+ (expt 2 30) (* 3 *outlook-largest-file*)))
 
 (defun mailbox-message-budget (memory)
@@ -594,7 +619,7 @@ out runs memory out."
 
 (defun drive-full-watch (directory)
   "A function of how many files have been written into DIRECTORY, true when the
-drive holding it has less than 1 gigabyte (GB) free: it looks at the drive the
+drive holding it has less than 1 gibibyte (GiB) free: it looks at the drive the
 first time and again each time 64 files or more have been written since."
   (let ((checked nil))
     (lambda (files)
@@ -613,7 +638,7 @@ MAILBOX-READ-PST, never in the editor, with the settings it is given:
 LARGEST-FILE for *OUTLOOK-LARGEST-FILE*, NESTING for *OUTLOOK-NESTING-LIMIT*,
 BUDGET for *PST-MESSAGE-BUDGET*.
 It stops after SECONDS, once it has written more than SPACE octets, or when
-the drive has less than 1 gigabyte (GB) free. A folder whose directory cannot
+the drive has less than 1 gibibyte (GiB) free. A folder whose directory cannot
 be made is passed over, its messages with it, and said among the problems.
 Returns a list of how it went, \"done\", \"timeout\" or \"full\"; what was
 found wrong in the mailbox, a list of words; and how many files of items it
@@ -671,8 +696,8 @@ written into JOB's directory by the package's reader shut in
 only, whatever is put at its path meanwhile, and writes in JOB's directory alone;
 the editor never reads the mailbox itself, only the files written. It stops
 when JOB is asked to, after *OUTLOOK-MAILBOX-SECONDS*, once it has written
-more than *OUTLOOK-MAILBOX-SPACE*, or when the drive has less than 1 gigabyte
-\(GB) free, what it wrote by then listed. Returns four values: how it went,
+more than *OUTLOOK-MAILBOX-SPACE*, or when the drive has less than 1 gibibyte
+\(GiB) free, what it wrote by then listed. Returns four values: how it went,
 :DONE, :TIMEOUT, :FULL, or :STOPPED when the reader failed, ran out of memory
 or wrote more than may be looked through; what was found wrong in the
 mailbox, a list of words; how many files the reader said it wrote, or NIL;
@@ -775,7 +800,7 @@ it wrote by then is listed and the notes say why."
                                   *outlook-mailbox-seconds*)
                           (mailbox-job-notes job)))
           (:full (push (format nil "Reading was stopped once ~a were written (*outlook-mailbox-space*), or the drive ~
-                                    of the cache directory had less than 1 GB free: what was read by then is listed"
+                                    of the cache directory had less than 1 GiB free: what was read by then is listed"
                                (octets-words (mailbox-job-octets job)))
                        (mailbox-job-notes job)))
           (:stopped (push (format nil "Reading stopped after ~:d of ~:d items: ~a. What was written by then is listed"
@@ -832,15 +857,13 @@ from, the path it is listed from now when it was kept from another."
   "Those of FILES, a folder's as MAILBOX-FOLDERS gives them, that are items of
 the mailbox, each (NAME . MSG): MSG the name of the same message written as
 an Outlook item beside it, or NIL. An Outlook item beside a message of the
-same number is not an item of its own, nor a file whose name begins with a
-full stop, such as *MAILBOX-PATH-FILE*."
+same number is not an item of its own."
   (let ((names (make-hash-table :test 'equal)))
     (dolist (file files) (setf (gethash (car file) names) t))
     (loop for (name) in files
           for type = (native-file-type name)
           for msg = (format nil "~a.msg" (native-file-stem name))
-          unless (or (and (string-equal type "msg") (gethash (format nil "~a.eml" (native-file-stem name)) names))
-                     (uiop:string-prefix-p "." name))
+          unless (and (string-equal type "msg") (gethash (format nil "~a.eml" (native-file-stem name)) names))
             collect (cons name (and (string-equal type "eml") (gethash msg names) msg)))))
 
 (defun mailbox-folder-path (directory relative)
@@ -857,7 +880,9 @@ RELATIVE without its last /."
 MAILBOX-LISTED-FILES), the folders in order, counting them as they are read;
 JOB's FOLDERS then hold them, its THREADS the tables of their links
 \(MAILBOX-THREAD-TABLES), and its LABELS the labels kept for the mailbox when
-its sum was made (MAILBOX-READ-LABELS)."
+its sum was made (MAILBOX-READ-LABELS), those kept by the identities its
+messages had before carried over to their identities now and the journal
+told so (MAILBOX-CARRY-LABELS)."
   (setf (mailbox-job-labels-directory job) (abbreviated-path (mailbox-label-directory)))
   (let* ((directory (mailbox-job-directory job))
          (folders (multiple-value-bind (written more) (mailbox-folders directory :limit *outlook-mailbox-most-files*)
@@ -891,21 +916,24 @@ its sum was made (MAILBOX-READ-LABELS)."
               (mailbox-job-threads job) (mailbox-thread-tables (mailbox-job-folders job))
               (mailbox-job-labels-name job) (and (mailbox-job-sum job) (mailbox-labels-name (mailbox-job-sum job)))))
       (when (minusp (car room))
-        (push (format nil "Only the first ~:d names of fields found, in 1 MB, are offered to the filters ~
+        (push (format nil "Only the first ~:d names of fields found, in 1 MiB, are offered to the filters ~
                            (*mailbox-listed-field-names-most*)"
                       (hash-table-count (mailbox-job-field-names job)))
               (mailbox-job-notes job))))
+    (mailbox-number-identities (mailbox-job-folders job))
     (when (mailbox-job-labels-name job)
       (multiple-value-bind (table meta kept source bad note)
           (mailbox-read-labels (mailbox-job-labels-name job) (mailbox-job-path job) (mailbox-job-sum job))
         (setf (mailbox-job-labels job) table (mailbox-job-labels-source job) source)
+        (let ((carried (mailbox-carry-labels (mailbox-job-folders job) table)))
+          (when (and carried kept)
+            (state-journal-append (mailbox-labels-path job) carried)))
         (when (eq source :beside)
           (push (format nil "Labels read from ~a beside the mailbox, read only~[~:;; ~:*~:d line~:p passed over~]"
                         (native-file-name (mailbox-beside-path (mailbox-job-path job))) bad)
                 (mailbox-job-notes job)))
         (when note (push note (mailbox-job-notes job)))
-        (when kept (mailbox-note-mailbox job meta))))
-    (mailbox-number-identities (mailbox-job-folders job))))
+        (when kept (mailbox-note-mailbox job meta))))))
 
 (defparameter *mailbox-columns*
   '((" " :width 1) ("Sent" :width 16) ("From" :width 30) ("Att" :width 3 :right t) ("Subject"))
@@ -931,7 +959,7 @@ is :NONE, and its subject."
           (and (listp labels) (list (cons (format nil "~{~a~^, ~}" labels) :list-label)))
           (list (cons (or (mailbox-item-subject item) "(no subject)") (list-mark-face mark)))))
 
-(defun filled-words (text)
+(defun mailbox-filled-words (text)
   "TEXT with its words filled into lines no longer than *HELP-COLUMN*
 \(WRITE-FILLED), so that a mailbox's words above its list read whole in a
 window of any width."
@@ -956,7 +984,7 @@ was. Its searches narrow it, matching each message's headers and contents
                             :heading)
                       (format nil
                               "~a~%"
-                              (filled-words
+                              (mailbox-filled-words
                                (substitute-command-keys
                                 (format nil
                                         "\\<outlook-mailbox-mode>\\`RET' or \\`l' opens the item on the line, ~
@@ -967,8 +995,8 @@ was. Its searches narrow it, matching each message's headers and contents
                                          the items whose headers or contents match; \\[list-mark-entry] marks, ~
                                          \\[outlook-export] copies out."))))
                       (format nil "~a~%"
-                              (filled-words (format nil "~a."
-                                                    (mailbox-labels-place-words (mailbox-job-labels-directory job)))))))
+                              (mailbox-filled-words
+                               (format nil "~a." (mailbox-labels-place-words (mailbox-job-labels-directory job)))))))
          (partial (loop for (nil . items) in folders sum (count-if-not #'mailbox-item-whole items)))
          (notes (loop for note in (append (reverse (mailbox-job-notes job))
                                           (and (plusp partial)
@@ -980,7 +1008,7 @@ was. Its searches narrow it, matching each message's headers and contents
                                                              partial
                                                              *outlook-search-text-limit*
                                                              (octets-words *outlook-largest-file*)))))
-                      collect (cons (format nil "~a~%" (filled-words note)) :warning))))
+                      collect (cons (format nil "~a~%" (mailbox-filled-words note)) :warning))))
     (set-search-filtering buffer :text (lambda (entry where) (mailbox-item-part-text job (entry-member entry) where))
                                  :nouns "items" :searches t
                                  :parts (mailbox-field-names (mailbox-job-field-names job))
@@ -1127,14 +1155,15 @@ keeps its own name."
 
 (define-record (mailbox-export-job (:include job)
                                (:constructor make-mailbox-export-job
-                                   (buffer items directory type &optional name folders))
+                                   (buffer items directory type &optional name folders root))
                                (:copier nil))
   "ITEMS of the mailbox listed in BUFFER being copied out into DIRECTORY as
 TYPE (\"eml\" or \"msg\", a file each, or \"mbox\" or \"pst\", all in
 one file called NAME), a job: COPIED of them so far, and NOT-COPIED, those
 that could not be, each (ITEM . WHY). WRITTEN is the mbox or pst file once
 made. FOLDERS, for a pst file, is the folders the items go in, each (NAMES
-. ITEMS) as WRITE-PST takes them."
+. ITEMS) as WRITE-PST takes them, and ROOT the directory the mailbox was read
+into, which holds the items' files."
   (items nil :documentation "The items of the mailbox listed in the buffer that MAILBOX-EXPORT-JOB copies out.")
   (directory nil :documentation "The directory the items are copied into.")
   (type nil
@@ -1143,6 +1172,7 @@ one file.")
   (name nil :documentation "The name of the one file for \"mbox\" or \"pst\".")
   (folders nil
            :documentation "For a pst file, the folders the items go in, each (NAMES . ITEMS) as WRITE-PST takes them.")
+  (root nil :documentation "For a pst file, the directory the mailbox was read into, which holds the items' files.")
   (copied 0 :documentation "How many items have been copied so far.")
   (not-copied '() :documentation "The items that could not be copied, each (ITEM . WHY).")
   (written nil :documentation "The mbox or pst file once made.")
@@ -1165,18 +1195,6 @@ them all given (WRITE-PST)."))
   "How many of the messages have been copied out, in per cent."
   (running-percent (+ (mailbox-export-job-copied job) (length (mailbox-export-job-not-copied job)))
                    (max 1 (length (mailbox-export-job-items job)))))
-
-(defun mail-address-in (text)
-  "The first address in TEXT, a header's value, written name@place: the run of
-characters around its first @ that has some on either side, up to white
-space, <, > or \" each way; NIL when there is none."
-  (flet ((allowed (c) (not (member c '(#\< #\> #\" #\Space #\Tab #\Newline #\Return #\Page)))))
-    (loop for at = (position #\@ text) then (position #\@ text :start (1+ at))
-          while at
-          do (let ((start (or (position-if-not #'allowed text :end at :from-end t) -1))
-                   (end (or (position-if-not #'allowed text :start (1+ at)) (length text))))
-               (when (and (< (1+ start) at) (> end (1+ at)))
-                 (return (subseq text (1+ start) end)))))))
 
 (defun mbox-from-line (address sent)
   "The line an mbox file writes before a message sent at SENT, a universal
@@ -1316,8 +1334,7 @@ copied there (COPY-TO-FREE-NAME, which takes away a copy stopped part way);
 noting those that are no message, have no Outlook item, or cannot be
 written. It is held to *OUTLOOK-MAILBOX-SECONDS* and
 *OUTLOOK-MAILBOX-SPACE*."
-  (let* ((reading (buffer-local (job-buffer job) 'mailbox-job))
-         (root (or (and reading (mailbox-job-directory reading)) (error "The mailbox's list is closed")))
+  (let* ((root (or (mailbox-export-job-root job) (error "The mailbox was not read")))
          (name (mailbox-export-job-name job))
          (sent (make-array 0 :adjustable t :fill-pointer 0))
          (folders (loop for (names . items) in (mailbox-export-job-folders job)
@@ -1516,7 +1533,9 @@ the mailbox itself is not touched. Contacts and appointments are left out."
           (if (null directory)
               (message "~a" name)
               (progn (start-job-thread (make-mailbox-export-job list items directory "pst" name
-                                                                (mailbox-export-folders list items))
+                                                                (mailbox-export-folders list items)
+                                                                (let ((reading (buffer-local list 'mailbox-job)))
+                                                                  (and reading (mailbox-job-directory reading))))
                                        #'mailbox-export-work :name "tuatara mailbox export")
                      (message "Writing ~a into ~a..." words (path-join directory name)))))))))
 

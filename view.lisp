@@ -676,8 +676,11 @@ read it; NIL for any other file, and for a file Tuatara may not read itself
                 (or (and (string-equal type "msg") (eq kind :ole))
                     (and (string-equal type "eml") (not (binary-head-p octets)))))
            (handler-case
-               (let ((all (fd-octets fd path size *outlook-largest-file*)))
-                 (mail-brief-text (if (eq kind :ole) (msg-read all) (eml-read all))))
+               (let ((all (if (>= (length octets) size)
+                              octets
+                              (read-fd-octets fd :path path :size-hint size :most *outlook-largest-file*
+                                                 :cancel (current-job-cancel) :offset 0))))
+                 (mail-brief-text (if (eq kind :ole) (msg-read all :brief t) (eml-read all :brief t))))
              (error (e) (format nil "~a could not be read as a message: ~a" name e)))))))
 
 (defun outlook-health-words ()

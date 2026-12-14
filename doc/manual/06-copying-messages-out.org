@@ -80,7 +80,11 @@ attached to it with its own, and its named properties (Outlook's categories, a
 contact's addresses, an appointment's times and the rest) with what they stand
 for, given numbers of the new mailbox's own. A mailbox has numbers for 32,768
 names; past that, a property of a new name is left out, and the message line
-says how many were.
+says how many were. A property with several values (categories, keywords)
+keeps each of them, and the filter fields =outlook ...= list each value. A
+message written in parts has the empty line after its headers, so other mail
+programs read it. A message whose date lies before 1900 or after 9999 is
+listed and opens with no date shown.
 
 The mailbox is written as Microsoft's
 [[https://learn.microsoft.com/openspecs/office_file_formats/ms-pst/][MS-PST]]

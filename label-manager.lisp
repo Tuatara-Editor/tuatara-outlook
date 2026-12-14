@@ -200,7 +200,7 @@ how many messages, and when they last changed."
               (mailbox-label-set-deleted set)
               (and path (plusp (length path)) (abbreviated-path path))
               (case here (:there "there") (:gone "not there now") (t "..."))
-              (subseq (mailbox-label-set-sum set) 0 (min 8 (length (mailbox-label-set-sum set))))
+              (mailbox-sum-start (mailbox-label-set-sum set))
               (length (mailbox-label-set-labels set)) (mailbox-label-set-messages set)
               (and changed (short-time-words changed))))))
 
@@ -244,7 +244,7 @@ each label, their marks kept. A job under way is said in the heading."
                                                (and working (mailbox-labels-manager-job-words working))))
                              :heading)
                        (format nil "~a~%~%"
-                               (filled-words
+                               (mailbox-filled-words
                                 (substitute-command-keys
                                  (format nil "~a. \\<outlook-label-manager-mode>\\[list-visit] on a label opens ~
                                               its mailbox, \\[outlook-label-rename] renames a ~
@@ -384,7 +384,7 @@ the manager shows: that they are still being read, or that it has none."
 its sum when it has none noted."
   (let ((sum (mailbox-label-set-sum set)))
     (or (let ((name (first (mailbox-label-set-meta set)))) (and name (plusp (length name)) name))
-        (subseq sum 0 (min 8 (length sum))))))
+        (mailbox-sum-start sum))))
 
 (defun mailbox-label-read-path (sum)
   "Where the mailbox whose SHA-256 sum is SUM was last read from, a path, when
@@ -517,16 +517,14 @@ It is done in the background."
 \(COPIED-OUT-TEXT): a first line saying what it is, lines beginning # with the
 mailbox's SHA-256 sum, its file's name and whether deleted items were read,
 then a line for each label on each message, + a tab, the label, a tab and the
-message's identity (its folder, Message-ID and the sum of its headers), as
-the journal has them."
+message's identity (MAILBOX-MESSAGE-IDENTITY), as the journal has them."
   (let ((table (mailbox-replay-labels (state-journal-lines (path-join (mailbox-label-directory)
                                                                         (mailbox-label-set-journal set))))))
     (copied-out-text *mailbox-labels-file-heading*
                      (list (cons "sha256" (mailbox-label-set-sum set))
                            (cons "file" (mailbox-clean-file-name (or (first (mailbox-label-set-meta set)) "")))
                            (cons "deleted-items" (if (mailbox-label-set-deleted set) "yes" "no")))
-                     (loop for identity being the hash-keys of table using (hash-value labels)
-                           nconc (loop for label in labels collect (mailbox-label-line "+" label identity))))))
+                     (mailbox-table-label-lines table))))
 
 (defun mailbox-clean-file-name (text)
   "TEXT, a mailbox's file name from outside, as the journals keep it: on one
@@ -597,7 +595,7 @@ it is called in the background."
     (cond ((null sum) (format nil "~a: ~a" (native-file-name path) name))
           ((and here (string/= sum here))
            (format nil "~a holds the labels of the mailbox with sum ~a, not of the one on the line: nothing read"
-                   (native-file-name path) (subseq sum 0 8)))
+                   (native-file-name path) (mailbox-sum-start sum)))
           (t (let ((count (mailbox-change-labels (mailbox-labels-name sum deleted)
                                                  (lambda (table) (mailbox-import-lines table lines))
                                                  :name name)))

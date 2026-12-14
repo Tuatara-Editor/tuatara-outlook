@@ -33,7 +33,7 @@ read as a message.
 An attachment or a part of one may hold as many. A larger one is opened as any
 file. A message of a mailbox is read with no more of the mailbox than this.
 - a size, 1 octet or more: a whole number of octets, or words such as
-  \"512M\"; 256 megabytes (MB) by default."
+  \"512M\"; 256 mebibytes (MiB) by default."
   :values (octets 1 *))
 
 (define-package-setting *outlook-nesting-limit* 8
@@ -70,10 +70,10 @@ says how many were.
 (define-package-setting *outlook-mailbox-space* (* 32 1024 1024 1024)
   "The most octets reading a mailbox (.pst, .ost) may write.
 Its messages go in your cache directory. Reading is stopped at the limit, as
-it is when the drive has less than 1 gigabyte (GB) free, and what was read by
+it is when the drive has less than 1 gibibyte (GiB) free, and what was read by
 then is listed.
 - a size, 1 octet or more: a whole number of octets, or words such as \"64G\";
-  32 GB by default."
+  32 GiB by default."
   :values (octets 1 *))
 
 (define-package-setting *outlook-preview* t
@@ -131,13 +131,14 @@ contents, or PART, the part of internet mail they are decoded from when
 asked (MAIL-ATTACHMENT-CONTENTS), or PLACE, where they were written as a
 mailbox was read, or MESSAGE, a MAIL, when it is a message itself. MIME is
 the Multipurpose Internet Mail Extensions (MIME) type the item says it is.
-HIDDEN is true when the item hides it from its reader. CONTENT-ID is set when the body shows it in place. WHY is what it is in words
-when it holds neither octets nor a message read (one too deep, an embedded
-object). COPY-PATH is the path of the private copy of its octets once one is
-made. DESCRIPTION is what it is in words and whether its contents are not what
-its name says, (WORDS . DISAGREES), once worked out (MAIL-ATTACHMENT-WORDS).
-SOURCE, for an attachment of an earlier message held without its contents, is
-where they are read from when it is opened."
+HIDDEN is true when the item hides it from its reader. CONTENT-ID is set
+when the body shows it in place. WHY is what it is in words when it holds
+neither octets nor a message read (one too deep, an embedded object).
+COPY-PATH is the path of the private copy of its octets once one is made.
+DESCRIPTION is what it is in words and whether its contents are not what its
+name says, (WORDS . DISAGREES), once worked out (MAIL-ATTACHMENT-WORDS).
+SOURCE, for an attachment of an earlier message held without its contents,
+is where they are read from when it is opened."
   (name nil :documentation "The name of MAIL-ATTACHMENT as the item gives it.")
   (octets nil :documentation "The contents of MAIL-ATTACHMENT, or NIL when it is held as a part or a message.")
   (part nil
@@ -170,6 +171,11 @@ an embedded object).")
   (when (and text (plusp (length (princ-to-string text))))
     (setf (mail-details mail) (append (mail-details mail) (list (cons label (princ-to-string text)))))))
 
+(defun mail-unnamed-attachment (index &optional type)
+  "The name of the INDEXth attachment of a message (from 1) that gives it
+none: attachment and its number, with its TYPE after it when given."
+  (format nil "attachment ~d~@[ (~a)~]" index type))
+
 (defun mail-person (name address &optional type)
   "A sender or a recipient as written to be read, as NAME <ADDRESS>, the address
 with its TYPE when that is not Simple Mail Transfer Protocol (SMTP) (Exchange
@@ -198,9 +204,15 @@ CHARSET-TEXT takes it (1252 windows-1252, 65001 utf-8); NIL for none."
 
 ;;; Times
 
+(defun mail-time-p (time)
+  "True when TIME is a universal time a message may carry, from the start of
+1900 to the end of 9999 in universal time; dates outside are taken for none."
+  (and (integerp time) (<= 0 time (load-time-value (encode-universal-time 59 59 23 31 12 9999 0)))))
+
 (defun filetime-universal-time (filetime)
   "The universal time of the file time (FILETIME), a count of 100-nanosecond
 steps since 1601 as Windows keeps times, to the second; NIL for none (0) or one
-past the year 9999."
-  (and (integerp filetime) (< 0 filetime #x24C85A5ED1C04000)
-       (- (floor filetime 10000000) 9435484800)))
+outside 1900 to 9999 (MAIL-TIME-P)."
+  (and (integerp filetime)
+       (let ((time (- (floor filetime 10000000) 9435484800)))
+         (and (mail-time-p time) time))))

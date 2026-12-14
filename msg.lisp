@@ -20,10 +20,13 @@
 recipient or an attachment, whose fixed-size properties' stream has HEADER
 octets before them, as they are stored: a list of (TAG . VALUE), TAG the
 property's number and type, VALUE the eight octets of a fixed-size one, the
-octets of a string, binary data or a GUID as its stream holds them, or
-\(:storage . ENTRY) for an object. Multiple values (streams of their own,
--NNNNNNNN after) are left out."
-  (let ((properties '()))
+octets of a string, binary data or a GUID as its stream holds them,
+\(:storage . ENTRY) for an object, and for several values the octets a
+mailbox keeps them in (MSG-STORED-MULTIPLE)."
+  (let ((properties '()) (streams (make-hash-table :test 'equal)))
+    (dolist (child (cfb-children cfb entry))
+      (when (eq (cfb-entry-type child) :stream)
+        (setf (gethash (cfb-entry-name child) streams) child)))
     (dolist (child (cfb-children cfb entry) (nreverse properties))
       (let ((name (cfb-entry-name child)))
         (cond
@@ -39,38 +42,76 @@ octets of a string, binary data or a GUID as its stream holds them, or
            (let ((id (ignore-errors (parse-integer name :start 12 :end 16 :radix 16)))
                  (type (ignore-errors (parse-integer name :start 16 :end 20 :radix 16))))
              (when (and id type)
-               (case type
-                 ((#x001F #x001E #x0102 #x0048)
-                  (when (eq (cfb-entry-type child) :stream)
-                    (push (cons (logior (ash id 16) type) (cfb-stream-octets cfb child)) properties)))
-                 (#x000D (push (cons (logior (ash id 16) type) (cons :storage child)) properties)))))))))))
+               (cond ((member type '(#x001F #x001E #x0102 #x0048))
+                      (when (eq (cfb-entry-type child) :stream)
+                        (push (cons (logior (ash id 16) type) (cfb-stream-octets cfb child)) properties)))
+                     ((= type #x000D) (push (cons (logior (ash id 16) type) (cons :storage child)) properties))
+                     ((and (logtest type #x1000) (eq (cfb-entry-type child) :stream))
+                      (let ((value (msg-stored-multiple cfb child type streams)))
+                        (when value (push (cons (logior (ash id 16) type) value) properties)))))))))))))
+
+(defun msg-stored-multiple (cfb stream type streams)
+  "The values of the property of several values of TYPE whose stream in the
+compound file (CFB) is STREAM, as a mailbox keeps them ([MS-PST] 2.3.3.4,
+the form MSG-MULTIPLE-VALUES reads): values of a fixed size as STREAM holds
+them; those of any size from the stream of each, STREAM's name and
+-NNNNNNNN, found in STREAMS, a table from names to streams, a string's null
+left out, as many as STREAM gives lengths for and are there ([MS-OXMSG]
+2.1.4.2). NIL for a type it does not know."
+  (let ((type (logand type #xFFFF)))
+    (cond ((pst-fixed-size (logand type #x0FFF)) (cfb-stream-octets cfb stream))
+          ((member type '(#x101F #x101E #x1102))
+           (let* ((step (if (= type #x1102) 8 4))
+                  (null (case type (#x101F 2) (#x101E 1) (t 0)))
+                  (count (floor (cfb-entry-size stream) step))
+                  (values (loop for i below count
+                                for child = (gethash (format nil "~a-~8,'0X" (cfb-entry-name stream) i) streams)
+                                while child
+                                collect (let ((octets (cfb-stream-octets cfb child)))
+                                          (if (and (plusp null) (>= (length octets) null)
+                                                   (every #'zerop (subseq octets (- (length octets) null))))
+                                              (subseq octets 0 (- (length octets) null))
+                                              octets)))))
+             (msg-multiple-octets values))))))
+
+(defun msg-value-of (type raw)
+  "RAW, the octets of a value of the property TYPE as an Outlook item stores
+it, as MSG-PROPERTIES keeps it: a number, a universal time, T or NIL, a
+string of Unicode, or else the octets."
+  (flet ((number (size) (cfb-number raw 0 (min size (length raw)))))
+    (case type
+      (#x0002 (octets-signed (number 2) 16))
+      (#x0003 (octets-signed (number 4) 32))
+      (#x000B (/= 0 (number 2)))
+      (#x0014 (number 8))
+      (#x0040 (filetime-universal-time (number 8)))
+      (#x001F (let ((text (utf-16-text raw :whole t)))
+                (subseq text 0 (or (position (code-char 0) text) (length text)))))
+      (t raw))))
 
 (defun msg-properties (cfb entry header)
   "The properties of the storage ENTRY of the compound file (CFB), an item, a
 recipient or an attachment, whose fixed-size properties' stream has HEADER
 octets before them (MSG-STORED-PROPERTIES): a hash table from each property's
 number to (TYPE . VALUE), VALUE a number, a universal time, T or NIL, octets,
-a string, or (:storage . ENTRY)."
+a string (MSG-VALUE-OF), or (:storage . ENTRY); of several values, a list of
+them."
   (let ((table (make-hash-table)))
     (loop for (tag . raw) in (msg-stored-properties cfb entry header)
           for type = (ldb (byte 16 0) tag)
           for id = (ldb (byte 16 16) tag)
           for old = (car (gethash id table))
-          do (case type
-               (#x0002 (setf (gethash id table) (cons type (octets-signed (cfb-number raw 0 2) 16))))
-               (#x0003 (setf (gethash id table) (cons type (octets-signed (cfb-number raw 0 4) 32))))
-               (#x000B (setf (gethash id table) (cons type (/= 0 (cfb-number raw 0 2)))))
-               (#x0014 (setf (gethash id table) (cons type (cfb-number raw 0 8))))
-               (#x0040 (setf (gethash id table) (cons type (filetime-universal-time (cfb-number raw 0 8)))))
-               ;; a string of Unicode before one of the item's code page
-               ((#x001F #x001E #x0102)
-                (unless (and (eql old #x001F) (/= type #x001F))
-                  (setf (gethash id table)
-                        (cons type (if (= type #x001F)
-                                       (let ((text (utf-16-text raw :whole t)))
-                                         (subseq text 0 (or (position (code-char 0) text) (length text))))
-                                       raw)))))
-               (#x000D (setf (gethash id table) (cons type raw)))))
+          do (cond ((logtest type #x1000)
+                    (setf (gethash id table)
+                          (cons type (mapcar (lambda (value) (msg-value-of (logand type #x0FFF) value))
+                                             (msg-multiple-values type raw)))))
+                   ((member type '(#x0002 #x0003 #x000B #x0014 #x0040))
+                    (setf (gethash id table) (cons type (msg-value-of type raw))))
+                   ;; a string of Unicode before one of the item's code page
+                   ((member type '(#x001F #x001E #x0102))
+                    (unless (and (eql old #x001F) (/= type #x001F))
+                      (setf (gethash id table) (cons type (msg-value-of type raw)))))
+                   ((= type #x000D) (setf (gethash id table) (cons type raw)))))
     table))
 
 (defun msg-value (properties id)
@@ -78,18 +119,22 @@ a string, or (:storage . ENTRY)."
 \(MSG-PROPERTIES), or NIL."
   (cdr (gethash id properties)))
 
+(defun msg-value-text (type value codepage)
+  "VALUE, of the property TYPE as MSG-PROPERTIES keeps it, as text: a string
+as it is, one in the item's code page (CODEPAGE, a number) decoded, a number
+written; NIL for anything else, or an empty one."
+  (let ((text (cond ((stringp value) value)
+                    ((and (= type #x001E) (vectorp value))
+                     (let ((text (charset-text value (or (mail-codepage-charset codepage) "windows-1252"))))
+                       (subseq text 0 (or (position (code-char 0) text) (length text)))))
+                    ((integerp value) (princ-to-string value)))))
+    (and text (plusp (length text)) text)))
+
 (defun msg-string (properties id codepage)
-  "The property numbered identifier (ID) in PROPERTIES as text: a string as it
-is, one in the item's code page (CODEPAGE, a number) decoded, a number written;
-NIL for none or an empty one."
-  (let* ((entry (gethash id properties))
-         (value (cond ((null entry) nil)
-                      ((stringp (cdr entry)) (cdr entry))
-                      ((and (= (car entry) #x001E) (vectorp (cdr entry)))
-                       (let ((text (charset-text (cdr entry) (or (mail-codepage-charset codepage) "windows-1252"))))
-                         (subseq text 0 (or (position (code-char 0) text) (length text)))))
-                      ((integerp (cdr entry)) (princ-to-string (cdr entry))))))
-    (and value (plusp (length value)) value)))
+  "The property numbered identifier (ID) in PROPERTIES as text
+\(MSG-VALUE-TEXT); NIL for none or an empty one."
+  (let ((entry (gethash id properties)))
+    (and entry (msg-value-text (car entry) (cdr entry) codepage))))
 
 (defun msg-children-named (cfb entry prefix)
   "The storages in ENTRY of the compound file (CFB) whose names begin with
@@ -165,11 +210,12 @@ kind."
             (mail-cc mail) (joined cc (msg-string properties #x0E03 codepage))
             (mail-bcc mail) (joined bcc (msg-string properties #x0E02 codepage))))))
 
-(defun msg-body (mail properties codepage)
+(defun msg-body (mail properties codepage &optional brief)
   "Set MAIL's body by the item's PROPERTIES, text in code page CODEPAGE: the
 plain text, else the HTML, else the compressed Rich Text Format (RTF), each read
-as text; its HTML, the item's own or the HTML its RTF keeps; and note which of
-them the item holds."
+as text from no more of it than MAIL-BODY-MOST allows, BRIEF for a preview;
+its HTML, the item's own or the HTML its RTF keeps; and note which of them the
+item holds."
   (let* ((plain (msg-string properties #x1000 codepage))
          (html (gethash #x1013 properties))
          (rtf (msg-value properties #x1009))
@@ -184,53 +230,61 @@ them the item holds."
                                    (and m (aref g 0)))))
                    (charset-text octets (or charset (mail-codepage-charset (msg-value properties #x3FDE)) "utf-8"))))))
       (handler-case
-          (cond (plain (setf (mail-body mail) plain (mail-body-kind mail) :plain))
-                (html (setf (mail-body mail) (html-text (html-source)) (mail-body-kind mail) :html))
-                ((vectorp rtf) (setf (mail-body mail) (rtf-text (lzfu-decompress rtf)) (mail-body-kind mail) :rtf)))
+          (let ((most (mail-body-most brief)))
+            (flet ((cut (text) (if (> (length text) most) (subseq text 0 most) text)))
+              (cond (plain (setf (mail-body mail) (cut plain) (mail-body-kind mail) :plain))
+                    (html (setf (mail-body mail) (html-text (cut (html-source))) (mail-body-kind mail) :html))
+                    ((vectorp rtf)
+                     (setf (mail-body mail) (rtf-text (lzfu-decompress rtf :limit most)) (mail-body-kind mail) :rtf)))))
         (error (e) (mail-note mail "Its body could not be read: ~a" e)))
       (setf (mail-html mail) (cond (html #'html-source)
                                    ((vectorp rtf) (lambda () (nth-value 1 (rtf-text (lzfu-decompress rtf))))))))
     (mail-detail mail "Bodies it holds" (and held (format nil "~{~a~^, ~}" held)))))
 
-(defun msg-attachments (mail cfb entry codepage depth)
+(defun msg-attachments (mail cfb entry codepage depth &optional brief)
   "Set MAIL's attachments by the attachments' storages in the item ENTRY of
 compound file (CFB), text in code page CODEPAGE, the item being DEPTH deep: each
 one's name, type and contents, an attached item read as one while DEPTH is below
-*OUTLOOK-NESTING-LIMIT*; one that cannot be read is noted."
-  (dolist (storage (msg-children-named cfb entry "__attach_version1.0_#"))
-    (handler-case
-        (let* ((p (msg-properties cfb storage 8))
-               (data (gethash #x3701 p))
-               (name (or (msg-string p #x3707 codepage) (msg-string p #x3704 codepage) (msg-string p #x3001 codepage)))
-               (attachment (make-mail-attachment :name name :mime (msg-string p #x370E codepage)
-                                                 :hidden (msg-value p #x7FFE)
-                                                 :content-id (msg-string p #x3712 codepage))))
-          (cond ((null data) (setf (mail-attachment-why attachment) "no contents"))
-                ((vectorp (cdr data)) (setf (mail-attachment-octets attachment) (cdr data)))
-                ((and (consp (cdr data)) (eql (msg-value p #x3705) 5))
-                 ;; an item attached: read as one, to a depth, never one being read already
-                 (if (and (< depth *outlook-nesting-limit*) (< (length *msg-items*) *msg-item-limit*)
-                          (not (member (cdr (cdr data)) *msg-items*)))
-                     (let ((inner (msg-mail cfb (cdr (cdr data)) :depth (1+ depth) :header 24)))
-                       (setf (mail-attachment-message attachment) inner)
-                       (unless name
-                         (setf (mail-attachment-name attachment) (or (mail-subject inner) "an attached item"))))
-                     (setf (mail-attachment-why attachment)
-                           "an item nested too deep, or too often, to read (*outlook-nesting-limit*)")))
-                (t (setf (mail-attachment-why attachment) "an embedded object, not read")))
-          (unless (mail-attachment-name attachment)
-            (setf (mail-attachment-name attachment) (format nil "attachment ~a" (subseq (cfb-entry-name storage) 20))))
-          (push attachment (mail-attachments mail)))
-      (error (e) (mail-note mail "An attachment could not be read: ~a" e))))
+*OUTLOOK-NESTING-LIMIT*, BRIEF as MSG-MAIL takes it; one that cannot be read is
+noted."
+  (loop for storage in (msg-children-named cfb entry "__attach_version1.0_#")
+        for index from 1
+        do (handler-case
+               (let* ((p (msg-properties cfb storage 8))
+                      (data (gethash #x3701 p))
+                      (name (or (msg-string p #x3707 codepage) (msg-string p #x3704 codepage)
+                                (msg-string p #x3001 codepage)))
+                      (attachment (make-mail-attachment :name name :mime (msg-string p #x370E codepage)
+                                                        :hidden (msg-value p #x7FFE)
+                                                        :content-id (msg-string p #x3712 codepage))))
+                 (cond ((null data) (setf (mail-attachment-why attachment) "no contents"))
+                       ((vectorp (cdr data)) (setf (mail-attachment-octets attachment) (cdr data)))
+                       ((and (consp (cdr data)) (eql (msg-value p #x3705) 5))
+                        ;; an item attached: read as one, to a depth, never one being read already
+                        (if (and (< depth *outlook-nesting-limit*) (< (length *msg-items*) *msg-item-limit*)
+                                 (not (member (cdr (cdr data)) *msg-items*)))
+                            (let ((inner (msg-mail cfb (cdr (cdr data)) :depth (1+ depth) :header 24 :brief brief)))
+                              (setf (mail-attachment-message attachment) inner)
+                              (unless name
+                                (setf (mail-attachment-name attachment) (or (mail-subject inner) "an attached item"))))
+                            (setf (mail-attachment-why attachment)
+                                  "an item nested too deep, or too often, to read (*outlook-nesting-limit*)")))
+                       (t (setf (mail-attachment-why attachment) "an embedded object, not read")))
+                 (unless (mail-attachment-name attachment)
+                   (setf (mail-attachment-name attachment)
+                         (mail-unnamed-attachment index (mail-attachment-mime attachment))))
+                 (push attachment (mail-attachments mail)))
+             (error (e) (mail-note mail "An attachment could not be read: ~a" e))))
   (setf (mail-attachments mail) (nreverse (mail-attachments mail))))
 
-(defun msg-mail (cfb entry &key (depth 0) (header 32))
+(defun msg-mail (cfb entry &key (depth 0) (header 32) brief)
   "The MAIL the item in the storage ENTRY of the compound file (CFB) is (the
 root for an item of its own, HEADER 32; an attached one, HEADER 24). It has
 its sender, recipients, dates and body (its plain text, else its HTML read as
 text, else its compressed Rich Text Format (RTF) read as text), what it says
 of itself, its internet headers, and its attachments. An attached item is
-read as one when DEPTH is below *OUTLOOK-NESTING-LIMIT*."
+read as one when DEPTH is below *OUTLOOK-NESTING-LIMIT*. BRIEF, for a preview,
+reads no more of each body than MAIL-BODY-MOST allows."
   (with-msg-items (depth)
     (push entry *msg-items*)
     (let* ((properties (msg-properties cfb entry header))
@@ -256,8 +310,8 @@ read as one when DEPTH is below *OUTLOOK-NESTING-LIMIT*."
         (mail-detail mail
                      "Code page"
                      (and codepage (format nil "~d~@[ (~a)~]" codepage (mail-codepage-charset codepage))))
-        (msg-body mail properties codepage)
-        (msg-attachments mail cfb entry codepage depth)
+        (msg-body mail properties codepage brief)
+        (msg-attachments mail cfb entry codepage depth brief)
         mail))))
 
 (defparameter *msg-field-names*
@@ -317,8 +371,9 @@ each of its properties but those of its contents (*MSG-CONTENTS-PROPERTIES*),
 NAME the name MS-OXPROPS gives it or what a named one stands for
 \(MSG-FIELD-NAME);
 TEXT a string as it is, a time in universal time, importance, sensitivity and
-the message flags in words, a number written, octets in hexadecimal. In the
-order of their numbers; an error when OCTETS are no Outlook item."
+the message flags in words, a number written, octets in hexadecimal; a
+property of several values once for each, in their order. In the order of
+their numbers; an error when OCTETS are no Outlook item."
   (let* ((cfb (cfb-read octets))
          (properties (msg-properties cfb (aref (cfb-entries cfb) 0) 32))
          (names (msg-name-table cfb))
@@ -327,25 +382,30 @@ order of their numbers; an error when OCTETS are no Outlook item."
     (maphash (lambda (id entry)
                (unless (member id *msg-contents-properties*)
                  (destructuring-bind (type . value) entry
-                   (let ((text (cond ((eql id #x0017) (case value (0 "low") (1 "normal") (2 "high")))
-                                     ((eql id #x0036) (case value (0 "none") (1 "personal") (2 "private")
-                                                        (3 "confidential")))
-                                     ((eql id #x0E07) (msg-flag-words value))
-                                     ((eql type #x0040) (utc-time-words value))
-                                     ((eql type #x000B) (if value "true" "false"))
-                                     ((and (eql type #x0102) (vectorp value)) (octets-hex value))
-                                     ((consp value) nil)
-                                     (t (msg-string properties id codepage)))))
-                     (when (and text (plusp (length text)))
-                       (push (list id (msg-field-name id names) (one-line text)) fields))))))
+                   (flet ((text (type value)
+                            (cond ((eql id #x0017) (case value (0 "low") (1 "normal") (2 "high")))
+                                  ((eql id #x0036) (case value (0 "none") (1 "personal") (2 "private")
+                                                     (3 "confidential")))
+                                  ((eql id #x0E07) (msg-flag-words value))
+                                  ((eql type #x0040) (and value (utc-time-words value)))
+                                  ((eql type #x000B) (if value "true" "false"))
+                                  ((and (eql type #x0102) (vectorp value)) (octets-hex value))
+                                  ((consp value) nil)
+                                  (t (msg-value-text type value codepage)))))
+                     (dolist (text (if (logtest type #x1000)
+                                       (mapcar (lambda (one) (text (logand type #x0FFF) one)) value)
+                                       (list (text type value))))
+                       (when (and text (plusp (length text)))
+                         (push (list id (msg-field-name id names) (one-line text)) fields)))))))
              properties)
-    (mapcar (lambda (field) (cons (second field) (third field))) (sort fields #'< :key #'first))))
+    (mapcar (lambda (field) (cons (second field) (third field))) (stable-sort (nreverse fields) #'< :key #'first))))
 
-(defun msg-read (octets)
-  "The MAIL the Outlook item in OCTETS (a .msg) is; an error saying why when
-it is not one, or is made to be read without end."
+(defun msg-read (octets &key brief)
+  "The MAIL the Outlook item in OCTETS (a .msg) is, BRIEF for a preview
+\(MSG-MAIL); an error saying why when it is not one, or is made to be read
+without end."
   (let ((cfb (cfb-read octets)))
-    (msg-mail cfb (aref (cfb-entries cfb) 0))))
+    (msg-mail cfb (aref (cfb-entries cfb) 0) :brief brief)))
 
 ;;; An Outlook item as a message of a mailbox written
 
@@ -384,24 +444,31 @@ for, else left out, a string of eight-bit characters read in
 CHARSET (MSG-EIGHT-BIT-TEXT) and made Unicode, a string's null left out, a
 fixed-size value cut to its size, and an attached item read as a message
 \(MSG-PST-MESSAGE) while DEPTH is below *OUTLOOK-NESTING-LIMIT*, never one
-being read already, and no more of them than *MSG-ITEM-LIMIT*."
-  (loop for (tag . raw) in (msg-stored-properties cfb entry header)
-        for type = (pst-property-type tag)
-        for value = (cond ((and (>= (ldb (byte 16 16) tag) #x8000) (not (gethash (ldb (byte 16 16) tag) names))) nil)
-                          ((pst-fixed-size type) (subseq raw 0 (pst-fixed-size type)))
-                          ((= type #x001E) (pst-text (msg-eight-bit-text raw charset)))
-                          ((= type #x001F)
-                           (let ((end (length raw)))
-                             (loop while (and (>= end 2) (zerop (aref raw (- end 1))) (zerop (aref raw (- end 2))))
-                                   do (decf end 2))
-                             (subseq raw 0 end)))
-                          ((= type #x000D)
-                           (and (< depth *outlook-nesting-limit*) (< (length *msg-items*) *msg-item-limit*)
-                                (not (member (cdr raw) *msg-items*))
-                                (msg-pst-message cfb (cdr raw) :header 24 :depth (1+ depth) :charset charset
-                                                                :names names)))
-                          (t raw))
-        when value collect (cons (if (= type #x001E) (logior (logandc2 tag #xFFFF) #x001F) tag) value)))
+being read already, and no more of them than *MSG-ITEM-LIMIT*. A string held
+both ways is kept once, in Unicode, as a mailbox holds one value of a property."
+  (let* ((stored (msg-stored-properties cfb entry header))
+         (unicode (let ((table (make-hash-table)))
+                    (loop for (tag) in stored
+                          when (= (pst-property-type tag) #x001F) do (setf (gethash (ldb (byte 16 16) tag) table) t))
+                    table)))
+    (loop for (tag . raw) in stored
+          for type = (pst-property-type tag)
+          for value = (cond ((and (>= (ldb (byte 16 16) tag) #x8000) (not (gethash (ldb (byte 16 16) tag) names))) nil)
+                            ((and (= type #x001E) (gethash (ldb (byte 16 16) tag) unicode)) nil)
+                            ((pst-fixed-size type) (subseq raw 0 (pst-fixed-size type)))
+                            ((= type #x001E) (pst-text (msg-eight-bit-text raw charset)))
+                            ((= type #x001F)
+                             (let ((end (length raw)))
+                               (loop while (and (>= end 2) (zerop (aref raw (- end 1))) (zerop (aref raw (- end 2))))
+                                     do (decf end 2))
+                               (subseq raw 0 end)))
+                            ((= type #x000D)
+                             (and (< depth *outlook-nesting-limit*) (< (length *msg-items*) *msg-item-limit*)
+                                  (not (member (cdr raw) *msg-items*))
+                                  (msg-pst-message cfb (cdr raw) :header 24 :depth (1+ depth) :charset charset
+                                                                  :names names)))
+                            (t raw))
+          when value collect (cons (if (= type #x001E) (logior (logandc2 tag #xFFFF) #x001F) tag) value))))
 
 (defun msg-pst-message (cfb entry &key (header 32) (depth 0) charset (names (msg-name-table cfb)))
   "The item in the storage ENTRY of the compound file (CFB) (an item of its
@@ -450,6 +517,15 @@ and offsets they begin with. NIL when OCTETS are not as that says."
                   for start = (octets-integer octets (* 4 (1+ i)) 4)
                   for end = (if (< (1+ i) count) (octets-integer octets (* 4 (+ 2 i)) 4) (length octets))
                   when (<= start end (length octets)) collect (subseq octets start end)))))))
+
+(defun msg-multiple-octets (values)
+  "VALUES, a list of octet vectors of any size, as a mailbox keeps several
+values ([MS-PST] 2.3.3.4): their count, the offset of each, then each in
+turn, the inverse of MSG-MULTIPLE-VALUES."
+  (let ((at (* 4 (1+ (length values)))))
+    (pst-join (append (list (pst-number (length values) 4))
+                      (loop for value in values collect (pst-number at 4) do (incf at (length value)))
+                      values))))
 
 (defun msg-stored-streams (properties header &key counts)
   "The streams and storages of an Outlook item's storage holding PROPERTIES,
