@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.63 and later</small>
+<small>for Tuatara 0.90.65 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -67,10 +67,10 @@ settings and commands are in chapters 21 and 22 of its manual.</p>
 </thead>
 <tbody>
 <tr><td><code>*outlook-include-deleted*</code></td><td><code>t</code></td><td>t, nil</td><td>Whether the list of a mailbox (.pst, .ost) shows its deleted items.</td></tr>
-<tr><td><code>*outlook-largest-file*</code></td><td><code>268435456</code></td><td>a whole number of octets, 1 or more, or a size in words such as 512M, 1.5G or 20 GB (in 1024s: 1K is 1024 octets), at most 4E</td><td>The most octets an Outlook item (.msg) or a saved mail (.eml) may have to be read as a message.</td></tr>
+<tr><td><code>*outlook-largest-file*</code></td><td><code>268435456</code></td><td>a whole number of octets, 1 or more, or a size in words such as 512M, 1.5G or 20 GB (in 1024s: 1K is 1024 octets), less than 4E</td><td>The most octets an Outlook item (.msg) or a saved mail (.eml) may have to be read as a message.</td></tr>
 <tr><td><code>*outlook-mailbox-most-files*</code></td><td><code>1000000</code></td><td>a whole number, 1 or more</td><td>The most files written of a mailbox (.pst, .ost) its list takes in.</td></tr>
 <tr><td><code>*outlook-mailbox-seconds*</code></td><td><code>3600</code></td><td>a whole number of seconds, 1 or more, or a time in words such as 500ms, 90s, 30m or 2h, at most a hundred years</td><td>The most seconds reading a mailbox (.pst, .ost) may take.</td></tr>
-<tr><td><code>*outlook-mailbox-space*</code></td><td><code>34359738368</code></td><td>a whole number of octets, 1 or more, or a size in words such as 512M, 1.5G or 20 GB (in 1024s: 1K is 1024 octets), at most 4E</td><td>The most octets reading a mailbox (.pst, .ost) may write.</td></tr>
+<tr><td><code>*outlook-mailbox-space*</code></td><td><code>34359738368</code></td><td>a whole number of octets, 1 or more, or a size in words such as 512M, 1.5G or 20 GB (in 1024s: 1K is 1024 octets), less than 4E</td><td>The most octets reading a mailbox (.pst, .ost) may write.</td></tr>
 <tr><td><code>*outlook-nesting-limit*</code></td><td><code>8</code></td><td>a whole number, 0 or more</td><td>How deep messages attached to messages are read.</td></tr>
 <tr><td><code>*outlook-page-program*</code></td><td><code>&quot;weasyprint&quot;</code></td><td>text</td><td>The program that draws a message written in HTML as it looks, as pages, shut in the sandbox.</td></tr>
 <tr><td><code>*outlook-preview*</code></td><td><code>t</code></td><td>t, nil</td><td>Whether the list of a mailbox (.pst, .ost) shows the message on the current line in a window beside it.</td></tr>

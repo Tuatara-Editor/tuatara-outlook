@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.63 and later</small>
+<small>for Tuatara 0.90.65 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -92,7 +92,11 @@ attached to it with its own, and its named properties (Outlook's categories, a
 contact's addresses, an appointment's times and the rest) with what they stand
 for, given numbers of the new mailbox's own. A mailbox has numbers for 32,768
 names; past that, a property of a new name is left out, and the message line
-says how many were.</p>
+says how many were. A property with several values (categories, keywords)
+keeps each of them, and the filter fields <code>outlook ...</code> list each value. A
+message written in parts has the empty line after its headers, so other mail
+programs read it. A message whose date lies before 1900 or after 9999 is
+listed and opens with no date shown.</p>
 <p>The mailbox is written as Microsoft's
 <a href="https://learn.microsoft.com/openspecs/office_file_formats/ms-pst/">MS-PST</a>
 lays out the Unicode format Outlook 2003 and later read. Its strings are in

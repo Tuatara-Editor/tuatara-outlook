@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.63 and later</small>
+<small>for Tuatara 0.90.65 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -57,7 +57,8 @@ narrows the list, as the pattern is typed, to the messages it matches.</p>
 <p>A message matches when the pattern, a regular expression, is found in any of
 its headers (all of them, not only those the list shows: <code>^X-Mailer:.*Outlook</code>,
 <code>^Received:.*203\.0\.113</code>), in the text of any of its text parts, or in an
-attachment's name. Text is decoded from base64 or quoted-printable and from its
+attachment's name; an attachment with no name is called <code>attachment N (type)</code>
+in <code>.msg</code> and <code>.eml</code> alike. Text is decoded from base64 or quoted-printable and from its
 charset, and HTML is searched as its text. Messages attached to it are looked
 through alike. Case is ignored while the pattern has no capital letter. <kbd>M-r</kbd>
 switches to literal text.</p>
