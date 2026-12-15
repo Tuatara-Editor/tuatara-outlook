@@ -246,16 +246,20 @@ next, the rest as it is."
   "OCTETS in base64 (BASE64-STRING) in lines of 76 characters, each ended by a
 line feed, as a part of mail is written: the octets of those ASCII
 characters, made a thousand lines at a time, so that a large attachment
-takes no text as large as itself."
+takes no text as large as itself. Time in proportion to OCTETS."
   (let* ((octets (coerce octets '(simple-array (unsigned-byte 8) (*))))
          (count (length octets))
          (piece (* 57 1024))
          (out (make-array (+ (* 4 (ceiling count 3)) (ceiling count 57)) :element-type '(unsigned-byte 8)))
          (at 0))
     (loop for start from 0 below count by piece
-          do (loop for c across (base64-string octets :start start :end (min count (+ start piece)) :line-length 76)
-                   do (setf (aref out at) (char-code c))
-                      (incf at)))
+          do (let ((text (base64-string octets :start start :end (min count (+ start piece)))))
+               (loop for c across text for i from 1
+                     do (setf (aref out at) (char-code c))
+                        (incf at)
+                        (when (or (zerop (mod i 76)) (= i (length text)))
+                          (setf (aref out at) 10)
+                          (incf at)))))
     out))
 
 (defun mime-quoted-printable (text)

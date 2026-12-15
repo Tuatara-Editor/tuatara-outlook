@@ -3930,6 +3930,116 @@ at the big one (PST-TEST-SHARED-ATTACHMENTS)."
         (is = 4 (length (pst-test-subjects job)))
         (tuatara.buffer:kill-buffer list)))))
 
+(define-test (outlook item-eml-copies-an-attachment-once)
+  ;; a large attachment's base64 is copied once, into the mail written, so that writing a message read to its
+  ;; budget keeps within the reader's memory: under 2 octets consed past the base64 for each of it, 5 before
+  (flet ((extra (size)
+           (let* ((message (pst-test-shared-message size 0))
+                  (data (outlook::pst-value (first (outlook::pst-message-attachments message)) #x37010102))
+                  (start (sb-ext:get-bytes-consed)))
+             (outlook::mime-base64 data)
+             (let ((base64 (- (sb-ext:get-bytes-consed) start))
+                   (before (sb-ext:get-bytes-consed)))
+               (outlook::item-eml message)
+               (- (sb-ext:get-bytes-consed) before base64)))))
+    (extra 1024)
+    (let ((each (/ (- (extra (* 8 1024 1024)) (extra (* 4 1024 1024))) (* 4/3 4 1024 1024))))
+      (true (< each 2) "~,2f octets for each octet of base64" (float each)))))
+
+(defun pst-test-golden-message ()
+  "A small message for the tests with a plain and an HTML text, a file attached and a message attached
+that has a file attached of its own."
+  (flet ((message (subject text html attachments)
+           (outlook::make-pst-message
+            :properties (list (outlook::pst-property #x001A001F "IPM.Note")
+                              (outlook::pst-property #x0037001F subject)
+                              (outlook::pst-property #x1000001F text)
+                              (outlook::pst-property #x10130102 (tuatara:string-octets html))
+                              (outlook::pst-property #x007D001F
+                                                     (format nil "From: Tui <tui@example.org>~%Subject: ~a~%~
+                                                                  Date: Thu, 30 Apr 2026 09:15:00 +0000~%" subject)))
+            :attachments attachments))
+         (file (name bytes)
+           (list (outlook::pst-property #x3707001F name) (outlook::pst-property #x370E001F "application/x-kea")
+                 (outlook::pst-property #x37010102 (coerce bytes '(simple-array (unsigned-byte 8) (*)))))))
+    (message "Outer" "Kia ora" "<p>Kia ora</p>"
+             (list (file "one.bin" (loop for k below 100 collect (mod (* k 7) 251)))
+                   (list (outlook::pst-property #x3707001F "inner") (outlook::pst-property #x37050003 5)
+                         (cons #x3701000D (message "Inner" "Tena koe" "<p>Tena koe</p>"
+                                                   (list (file "two.bin" (loop for k below 70 collect (mod (* k 3) 256)))))))))))
+
+(define-test (outlook item-eml-octets-pinned)
+  ;; the mail written for a message with alternative texts, a file and a message attached with a file of its
+  ;; own: the octets the writer made before it wrote in pieces
+  (is equal
+      "From: Tui <tui@example.org>
+Subject: Outer
+Date: Thu, 30 Apr 2026 09:15:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"=_tuatara_2\"
+
+--=_tuatara_2
+Content-Type: multipart/alternative; boundary=\"=_tuatara_0\"
+
+--=_tuatara_0
+Content-Type: text/plain; charset=\"utf-8\"
+Content-Transfer-Encoding: quoted-printable
+
+Kia ora
+--=_tuatara_0
+Content-Type: text/html
+Content-Transfer-Encoding: quoted-printable
+
+<p>Kia ora</p>
+--=_tuatara_0--
+
+--=_tuatara_2
+Content-Type: application/x-kea; name=\"one.bin\"
+Content-Disposition: attachment; filename=\"one.bin\"
+Content-Transfer-Encoding: base64
+
+AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71AQgPFh0kKzI5QEdOVVxjanF4f4aN
+lJuiqbC3vsXM09rh6O/2AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4vw==
+
+--=_tuatara_2
+Content-Type: message/rfc822
+Content-Disposition: attachment; filename=\"inner\"
+
+From: Tui <tui@example.org>
+Subject: Inner
+Date: Thu, 30 Apr 2026 09:15:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"=_tuatara_1\"
+
+--=_tuatara_1
+Content-Type: multipart/alternative; boundary=\"=_tuatara_0\"
+
+--=_tuatara_0
+Content-Type: text/plain; charset=\"utf-8\"
+Content-Transfer-Encoding: quoted-printable
+
+Tena koe
+--=_tuatara_0
+Content-Type: text/html
+Content-Transfer-Encoding: quoted-printable
+
+<p>Tena koe</p>
+--=_tuatara_0--
+
+--=_tuatara_1
+Content-Type: application/x-kea; name=\"two.bin\"
+Content-Disposition: attachment; filename=\"two.bin\"
+Content-Transfer-Encoding: base64
+
+AAMGCQwPEhUYGx4hJCcqLTAzNjk8P0JFSEtOUVRXWl1gY2ZpbG9ydXh7foGEh4qNkJOWmZyfoqWo
+q66xtLe6vcDDxsnMzw==
+
+--=_tuatara_1--
+
+--=_tuatara_2--
+"
+      (tuatara:octets-string (outlook::item-eml (pst-test-golden-message)))))
+
 (define-test (outlook pst-read-written-names-reserved)
   ;; a folder is never named as a file the reader writes beside it: its whole path, or a message's file
   (let ((used (make-hash-table :test 'equal)))
@@ -4219,6 +4329,22 @@ then wait for the labels job they start and take it in."
 
 (defparameter *manager-test-labelled* '(("First" "mgrzeta" "mgrkea") ("Second" "mgrzeta"))
   "The labels the mailboxes of the manager's tests start with.")
+
+(define-test (outlook mailbox-words-from-the-file-show-no-keys)
+  ;; a note a mailbox's file holds is not read for key marks; the package's own hint shows its keys
+  (let ((text (outlook::mailbox-filled-words
+               (format nil "odd ~a note ~a here, \\[list-visit] stays" (code-char #xFDD0) (code-char #xFDD1)))))
+    (false (find (code-char #xFDD0) text))
+    (false (find (code-char #xFDD1) text))
+    (has text "<FDD0>")
+    (has text "\\[list-visit] stays"))
+  (with-test-directory (dir)
+    (let ((sum (manager-test-sum)))
+      (tuatara.buffer:kill-buffer (manager-test-mailbox dir "one/" sum *manager-test-labelled*))
+      (let ((text (tuatara.buffer:buffer-string (manager-test-open))))
+        (has text "C-c R")
+        (false (search "<FDD0>" text))
+        (false (search "<FDD1>" text))))))
 
 (define-test (outlook label-manager-lists-mailboxes)
   (with-test-directory (dir)

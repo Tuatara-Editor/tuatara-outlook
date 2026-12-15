@@ -252,7 +252,8 @@ each label, their marks kept. A job under way is said in the heading."
                                               \\[outlook-labels-forget] forgets a mailbox's labels, ~
                                               \\[outlook-labels-export] and \\[outlook-labels-import] copy them out ~
                                               and in."
-                                         (mailbox-labels-place-words)))))
+                                         (mailbox-labels-place-words)))
+                                :keys t))
                        (mailbox-beside-words)))
          (first-line (+ 2 (count #\Newline (pieces-text before)))))
     (render-table-list

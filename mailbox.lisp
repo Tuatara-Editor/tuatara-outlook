@@ -959,12 +959,14 @@ is :NONE, and its subject."
           (and (listp labels) (list (cons (format nil "~{~a~^, ~}" labels) :list-label)))
           (list (cons (or (mailbox-item-subject item) "(no subject)") (list-mark-face mark)))))
 
-(defun mailbox-filled-words (text)
+(defun mailbox-filled-words (text &key keys)
   "TEXT with its words filled into lines no longer than *HELP-COLUMN*
 \(WRITE-FILLED), so that a mailbox's words above its list read whole in a
-window of any width."
+window of any width. Key marks in TEXT are written as their codes, as TEXT
+comes from the mailbox, unless KEYS is true, for the package's own words
+with the keys of its commands (SUBSTITUTE-COMMAND-KEYS)."
   (with-output-to-string (out)
-    (write-filled out "" text)))
+    (write-filled out "" text :keys keys)))
 
 (defun mailbox-render (buffer job &optional (point :first))
   "Fill BUFFER, a mailbox's list, with what JOB read: a line on the mailbox,
@@ -993,10 +995,12 @@ was. Its searches narrow it, matching each message's headers and contents
                                          it looks, \\[quit-window] comes back; ~
                                          \\<outlook-mailbox-mode>\\[regex-search-forward] narrows the list to ~
                                          the items whose headers or contents match; \\[list-mark-entry] marks, ~
-                                         \\[outlook-export] copies out."))))
+                                         \\[outlook-export] copies out."))
+                               :keys t))
                       (format nil "~a~%"
                               (mailbox-filled-words
-                               (format nil "~a." (mailbox-labels-place-words (mailbox-job-labels-directory job)))))))
+                               (format nil "~a." (mailbox-labels-place-words (mailbox-job-labels-directory job)))
+                               :keys t))))
          (partial (loop for (nil . items) in folders sum (count-if-not #'mailbox-item-whole items)))
          (notes (loop for note in (append (reverse (mailbox-job-notes job))
                                           (and (plusp partial)

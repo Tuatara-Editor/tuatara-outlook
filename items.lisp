@@ -198,37 +198,43 @@ those it replies to); then NOTES, each an X-Tuatara-Reading-Note."
         (write-string (mime-header-line "X-Tuatara-Reading-Note" (mime-encode-words note)) out)))))
 
 (defun item-mail-part (headers body)
-  "A part of mail as octets: HEADERS, a list of header lines (MIME-HEADER-LINE),
-an empty line, then BODY, a string (written in UTF-8) or octets."
-  (pst-join (list (string-octets (format nil "~{~a~}~%" headers))
-                  (if (stringp body) (string-octets body) body))))
+  "A part of mail as pieces, a list of octet vectors that are its octets one
+after another (PST-JOIN), so that a large body is never copied to make it:
+first HEADERS, a list of header lines (MIME-HEADER-LINE), and the empty line
+after them, then BODY, a string (written in UTF-8), octets, or pieces."
+  (cons (string-octets (format nil "~{~a~}~%" headers))
+        (cond ((stringp body) (list (string-octets body)))
+              ((listp body) body)
+              (t (list body)))))
 
 (defun item-may-hold-p (part marker)
-  "True when PART, the octets of a part of mail made here (ITEM-MAIL-PART),
+  "True when PART, the pieces of a part of mail made here (ITEM-MAIL-PART),
 may hold MARKER, octets beginning =_: its headers looked through, where a
 part of parts names its own boundary, and the whole of it when it is a
 message; the base64 and quoted-printable of any other cannot hold = followed
-by _."
-  (let ((end (or (search #(10 10) part) (length part))))
-    (or (search marker part :end2 (min (length part) (+ end 2)))
-        (and (search (load-time-value (string-octets "message/rfc822")) part :end2 end)
-             (search marker part :start2 end)))))
+by _. Each piece made here ends in a line feed or is followed by one, so no
+MARKER is split between two. Time in proportion to the octets looked
+through."
+  (or (search marker (first part))
+      (and (search (load-time-value (string-octets "message/rfc822")) (first part))
+           (some (lambda (piece) (search marker piece)) (rest part)))))
 
 (defun item-multipart (subtype parts)
-  "PARTS, each the octets of a part of mail (ITEM-MAIL-PART), as one
-multipart part of SUBTYPE (mixed, alternative), its octets
-\(ITEM-MAIL-PART). Its boundary is one none of PARTS holds (ITEM-MAY-HOLD-P)."
+  "PARTS, each the pieces of a part of mail (ITEM-MAIL-PART), as one
+multipart part of SUBTYPE (mixed, alternative), its pieces (ITEM-MAIL-PART),
+none of PARTS copied. Its boundary is one none of PARTS holds
+\(ITEM-MAY-HOLD-P)."
   (let ((boundary (loop for n from 0
                         for boundary = (format nil "=_tuatara_~d" n)
                         for marker = (string-octets boundary)
                         unless (some (lambda (part) (item-may-hold-p part marker)) parts) return boundary)))
     (item-mail-part (list (mime-header-line "Content-Type"
                                             (format nil "multipart/~a; boundary=\"~a\"" subtype boundary)))
-                    (pst-join (append (loop for part in parts
-                                            collect (string-octets (format nil "--~a~%" boundary))
-                                            collect part
-                                            collect (string-octets (string #\Newline)))
-                                      (list (string-octets (format nil "--~a--~%" boundary))))))))
+                    (append (loop for part in parts
+                                  collect (string-octets (format nil "--~a~%" boundary))
+                                  append part
+                                  collect (string-octets (string #\Newline)))
+                            (list (string-octets (format nil "--~a--~%" boundary)))))))
 
 (defun item-text-part (text &rest headers)
   "TEXT as a part of plain text in UTF-8, quoted-printable, HEADERS, lines of
@@ -276,10 +282,10 @@ its number."
 
 (defun item-attachment-part (attachment index charset depth)
   "ATTACHMENT, the properties of the INDEXth attachment of a message DEPTH
-deep, as a part of mail: a message attached as mail within (ITEM-EML); a
-file in base64 with its name, its type and the identifier its message's
-HTML shows it by; one whose contents the mailbox does not hold as a short
-text saying so, named for it."
+deep, as the pieces of a part of mail (ITEM-MAIL-PART): a message attached
+as mail within (ITEM-EML-PIECES); a file in base64 with its name, its type
+and the identifier its message's HTML shows it by; one whose contents the
+mailbox does not hold as a short text saying so, named for it."
   (let* ((name (item-attachment-name attachment index charset))
          (inner (pst-value attachment #x3701000D))
          (data (pst-value attachment #x37010102))
@@ -292,7 +298,7 @@ text saying so, named for it."
            (item-mail-part (list (mime-header-line "Content-Type" "message/rfc822")
                                  (mime-header-line "Content-Disposition"
                                                    (format nil "attachment; ~a" (mime-parameter "filename" name))))
-                           (item-eml inner :depth (1+ depth))))
+                           (item-eml-pieces inner (1+ depth) '())))
           (data
            (item-mail-part (remove nil (list (mime-header-line "Content-Type"
                                                                (format nil "~a; ~a" type (mime-parameter "name" name)))
@@ -314,11 +320,9 @@ text saying so, named for it."
                                                                        (format nil "~a (not in the mailbox).txt"
                                                                                name)))))))))
 
-(defun item-eml (message &key (depth 0) notes)
-  "MESSAGE, a PST-MESSAGE DEPTH deep, as internet mail, octets: its headers
-\(ITEM-HEADER-TEXT, NOTES among them), then its text and its attachments, as
-one part when it has but one, else in parts (multipart/mixed, the plain
-text and HTML of its text as multipart/alternative)."
+(defun item-eml-pieces (message depth notes)
+  "MESSAGE, a PST-MESSAGE DEPTH deep, as internet mail in pieces, a list of
+octet vectors that are its octets one after another (ITEM-EML)."
   (let* ((properties (pst-message-properties message))
          (charset (item-charset properties))
          (said (list '()))
@@ -327,14 +331,21 @@ text and HTML of its text as multipart/alternative)."
                             collect (item-attachment-part attachment index charset depth)))
          (headers (item-header-text message (append notes (reverse (car said)))))
          (text (if (rest bodies) (item-multipart "alternative" bodies) (first bodies))))
-    (multiple-value-bind (content-type body)
-        (item-split-part (cond (attachments (item-multipart "mixed" (if text (cons text attachments) attachments)))
-                               (text)
-                               (t (item-text-part ""))))
-      (pst-join (list (string-octets headers)
-                      (string-octets (mime-header-line "MIME-Version" "1.0"))
-                      (string-octets content-type)
-                      body)))))
+    (list* (string-octets headers)
+           (string-octets (mime-header-line "MIME-Version" "1.0"))
+           (cond (attachments (item-multipart "mixed" (if text (cons text attachments) attachments)))
+                 (text)
+                 (t (item-text-part ""))))))
+
+(defun item-eml (message &key (depth 0) notes)
+  "MESSAGE, a PST-MESSAGE DEPTH deep, as internet mail, octets: its headers
+\(ITEM-HEADER-TEXT, NOTES among them), then its text and its attachments, as
+one part when it has but one, else in parts (multipart/mixed, the plain
+text and HTML of its text as multipart/alternative). Each attachment is put
+in base64 once and copied once, into the octets returned: at most the
+message, its attachments in base64 and the octets returned are held at
+once. Time and memory in proportion to the octets returned."
+  (pst-join (item-eml-pieces message depth notes)))
 
 (defun item-earlier-eml (message eml notes)
   "EML, MESSAGE written as mail with NOTES among its headers (ITEM-EML), as
@@ -357,13 +368,6 @@ grows with the message's text, not with its attachments."
             (if stop
                 (pst-join (list then (subseq eml (length now) (+ stop 2))))
                 eml))))))
-
-(defun item-split-part (part)
-  "PART, the octets of a part of mail (ITEM-MAIL-PART), as two values: the
-text of its headers, and the octets from the empty line ending them on, so
-that they follow a message's own headers."
-  (let ((end (search (string-octets (format nil "~%~%")) part)))
-    (values (octets-string part :end (1+ end)) (subseq part (1+ end)))))
 
 ;;; Contacts and appointments
 
