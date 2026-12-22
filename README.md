@@ -29,7 +29,7 @@ command and setting.
 
 ## What it needs
 
-- Tuatara 0.90.66 or later.
+- Tuatara 0.90.73 or later.
 - bubblewrap, to read a mailbox. Tuatara needs it for every file from outside.
 - WeasyPrint and poppler (its `pdftoppm`), only to see a message as it looks
   (`C-c p`).
@@ -90,8 +90,8 @@ internet".
 
 - Microsoft's Open Specifications, MS-CFB and MS-OXMSG: how an Outlook item is
   read and written; MS-PST (revision 11.2): how a mailbox is read and written.
-- libpst's `readpst`, which read mailboxes before, and libpff's `pffexport`,
-  against which the package's reading was checked.
+- libpst's `readpst` and libpff's `pffexport`, against which the package's
+  reading was checked.
 - WeasyPrint: how a message is drawn as it looks.
 
 ## Licence

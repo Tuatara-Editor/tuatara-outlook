@@ -31,7 +31,9 @@ message of a mailbox reads no more of the mailbox than this. A mailbox is
 stopped after =*outlook-mailbox-seconds*=, or when it has written
 =*outlook-mailbox-space*=, or when the drive has less than 1 GiB free, and what
 was read by then is listed. Past =*outlook-mailbox-most-files*= the rest are
-left out, and the list says so.
+left out, and the list says so. A mailbox read with =*outlook-include-deleted*=
+on and one read with it off are kept apart in the cache, and so are their labels
+(chapter 5).
 
 ** Fixed limits
 
@@ -46,7 +48,9 @@ These are not settings:
 - at most 1,000 earlier messages followed from one message by their
   Message-IDs, however the mailbox links them, beside the 50 whose attachments
   are looked through (chapter 2);
-- at most 100 problems of one mailbox said in words; the rest are counted;
+- at most 100 problems of one mailbox, and 100 of one message, said in words;
+  the rest are counted;
+- the name of a folder is read with no more than 4 MiB of its properties;
 - a message of parts within parts is read as deep as twice
   =*outlook-nesting-limit*=;
 - a message or a part has its first 10,000 headers read, or its first megabyte

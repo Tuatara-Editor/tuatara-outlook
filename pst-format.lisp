@@ -53,27 +53,26 @@ significant first, as every number in a mailbox is kept; return OCTETS."
   "STRING in UTF-16, least significant octet first, with no null after it: a
 string property of a Unicode mailbox (PtypString, [MS-OXCDATA] 2.11.1). A
 character past U+FFFF takes two units (a surrogate pair)."
-  (let ((units '()))
-    (loop for char across string
-          for code = (char-code char)
-          do (if (> code #xFFFF)
-                 (let ((rest (- code #x10000)))
-                   (push (+ #xD800 (ash rest -10)) units)
-                   (push (+ #xDC00 (logand rest #x3FF)) units))
-                 (push code units)))
-    (let ((out (pst-octets (* 2 (length units)))))
-      (loop for unit in (nreverse units) for at from 0 by 2 do (pst-put out at unit 2))
-      out)))
+  (let ((out (pst-octets (* 2 (+ (length string) (count-if (lambda (c) (> (char-code c) #xFFFF)) string)))))
+        (at 0))
+    (declare (type fixnum at))
+    (flet ((unit (code)
+             (declare (type (unsigned-byte 16) code))
+             (setf (aref out at) (logand code #xFF) (aref out (1+ at)) (ash code -8))
+             (incf at 2)))
+      (loop for char across string
+            for code = (char-code char)
+            do (if (> code #xFFFF)
+                   (let ((rest (- code #x10000)))
+                     (unit (+ #xD800 (ash rest -10)))
+                     (unit (+ #xDC00 (logand rest #x3FF))))
+                   (unit code))))
+    out))
 
 (defun pst-groups (list size)
   "LIST cut into lists of at most SIZE elements, in order; NIL for none."
   (loop while list
         collect (loop repeat size while list collect (pop list))))
-
-(defun pst-filetime (time)
-  "The universal time TIME as Windows keeps times (a FILETIME): 100-nanosecond
-steps since 1601, the inverse of FILETIME-UNIVERSAL-TIME."
-  (* (+ time 9435484800) 10000000))
 
 ;;; Checks and encoding
 
@@ -325,56 +324,97 @@ only can when they overlap."
                        (setf (gethash (+ #x8000 index) table) (cons guid name))))))))
     table))
 
-(defun pst-name-streams (names)
-  "The streams of a map of named properties ([MS-PST] 2.4.7) naming NAMES, a
-table from (GUID . NAME) to the number from #x8000 given it: the octets of
-its property sets, of its entries and of its names a string, and its hash
-buckets, each (BUCKET . OCTETS) among 251 (2.4.7.5), four values."
-  (let ((guids '()) (entries '()) (strings '()) (buckets (make-hash-table)) (at 0))
-    (loop for ((guid . name) . number) in (sort (loop for key being the hash-keys of names using (hash-value number)
-                                                      collect (cons key number))
-                                                #'< :key #'cdr)
-          do (let ((set (cond ((equalp guid *pst-mapi-guid*) 1)
-                              ((equalp guid *pst-public-strings-guid*) 2)
-                              (t (+ 3 (or (position guid guids :test #'equalp)
-                                          (progn (setf guids (append guids (list guid))) (1- (length guids))))))))
-                   (index (- number #x8000)))
-               (if (stringp name)
-                   (let* ((text (pst-text name))
-                          (piece (pst-join (list (pst-number (length text) 4) text
-                                                 (pst-octets (mod (- (length text)) 4)))))
-                          (hashed (pst-name-entry (pst-crc text) set index :string t)))
-                     (push (pst-name-entry at set index :string t) entries)
-                     (push hashed (gethash (pst-name-bucket hashed 251) buckets))
-                     (push piece strings)
-                     (incf at (length piece)))
-                   (let ((entry (pst-name-entry name set index)))
-                     (push entry entries)
-                     (push entry (gethash (pst-name-bucket entry 251) buckets))))))
-    (values (pst-join guids) (pst-join (nreverse entries)) (pst-join (nreverse strings))
+(defvar *pst-names-left-out* nil
+  "While a count, how many named properties were left out because a mailbox
+numbers no more of them, or no more property sets (PST-NAME-NUMBER); NIL when
+not counted.")
+
+(define-record (pst-name-map (:constructor make-pst-name-map ()) (:copier nil))
+  "A map of named properties being made for a mailbox or an Outlook item to
+be written: each name given a number from #x8000 by PST-NAME-NUMBER, its
+streams made by PST-NAME-STREAMS."
+  (numbers (make-hash-table :test 'equal)
+           :documentation "A table from each name, (SET . NAME), SET its property set's octets in hexadecimal, to its
+number; names that differ in case alone are two.")
+  (sets (let ((sets (make-hash-table :test 'equal)))
+          (setf (gethash (octets-hex *pst-mapi-guid*) sets) 1
+                (gethash (octets-hex *pst-public-strings-guid*) sets) 2)
+          sets)
+        :documentation "A table from each property set's octets in hexadecimal to its number in the map, 1 and 2 those
+of the two sets every map knows.")
+  (guids '() :documentation "The octets of the property sets numbered from 3 on, the latest first.")
+  (entries '() :documentation "Each name numbered, (NUMBER SET . NAME), SET its set's number, the latest first."))
+
+(defun pst-name-number (map name)
+  "The number, from #x8000, that the PST-NAME-MAP MAP gives NAME, (GUID .
+NAME) as PST-MESSAGE keeps it: the next one for a name MAP lacks. NIL, counted
+in *PST-NAMES-LEFT-OUT*, for a new name once every number to #xFFFF is given,
+or of a new property set once the 32,764 a map can hold are."
+  (destructuring-bind (guid . name) name
+    (let* ((hex (octets-hex guid)) (key (cons hex name))
+           (numbers (pst-name-map-numbers map)) (sets (pst-name-map-sets map)))
+      (or (gethash key numbers)
+          (let ((number (+ #x8000 (hash-table-count numbers)))
+                (set (or (gethash hex sets) (1+ (hash-table-count sets)))))
+            (cond ((or (> number #xFFFF) (> set #x7FFF))
+                   (when *pst-names-left-out* (incf *pst-names-left-out*))
+                   nil)
+                  (t (unless (gethash hex sets)
+                       (setf (gethash hex sets) set)
+                       (push guid (pst-name-map-guids map)))
+                     (push (list* number set name) (pst-name-map-entries map))
+                     (setf (gethash key numbers) number))))))))
+
+(defun pst-name-streams (map)
+  "The streams of a map of named properties ([MS-PST] 2.4.7) holding the names
+the PST-NAME-MAP MAP numbers: the octets of its property sets, of its entries
+and of its names a string, and its hash buckets, each (BUCKET . OCTETS) among
+251 (2.4.7.5), four values. Time in proportion to the names."
+  (let ((entries '()) (strings '()) (buckets (make-hash-table)) (at 0))
+    (loop for (number set . name) in (reverse (pst-name-map-entries map))
+          for index = (- number #x8000)
+          do (if (stringp name)
+                 (let* ((text (pst-text name))
+                        (piece (pst-join (list (pst-number (length text) 4) text
+                                               (pst-octets (mod (- (length text)) 4)))))
+                        (hashed (pst-name-entry (pst-crc text) set index :string t)))
+                   (push (pst-name-entry at set index :string t) entries)
+                   (push hashed (gethash (pst-name-bucket hashed 251) buckets))
+                   (push piece strings)
+                   (incf at (length piece)))
+                 (let ((entry (pst-name-entry name set index)))
+                   (push entry entries)
+                   (push entry (gethash (pst-name-bucket entry 251) buckets)))))
+    (values (pst-join (reverse (pst-name-map-guids map))) (pst-join (nreverse entries))
+            (pst-join (nreverse strings))
             (sort (loop for bucket being the hash-keys of buckets using (hash-value held)
                         collect (cons bucket (pst-join (reverse held))))
                   #'< :key #'car))))
 
-(defvar *pst-names-left-out* nil
-  "While a count, how many named properties PST-RENAMED has left out because
-the numbers from #x8000 to #xFFFF were all given; NIL when not counted.")
+(defun pst-names-among (names lists)
+  "What the named properties the property LISTS hold stand for, as
+PST-MESSAGE's NAMES keeps it, each once: from NAMES, a table from each number
+from #x8000 to (GUID . NAME) (PST-NAME-TABLE). The numbers NAMES does not know
+are the second value. Time grows with the properties."
+  (let ((used '()) (unknown '()) (seen (make-hash-table)))
+    (dolist (properties lists (values (nreverse used) (nreverse unknown)))
+      (loop for (tag) in properties
+            for id = (ldb (byte 16 16) tag)
+            do (when (and (>= id #x8000) (not (gethash id seen)))
+                 (setf (gethash id seen) t)
+                 (let ((name (gethash id names)))
+                   (if name (push (cons id name) used) (push id unknown))))))))
 
 (defun pst-renamed (message names)
   "MESSAGE, a PST-MESSAGE, with each named property among its properties,
 its recipients' and its attachments', and those of the messages attached to
-it, numbered as NAMES numbers what it stands for: NAMES a table from (GUID .
-NAME) to a number from #x8000, given the next number for one it lacks. A
-named property whose meaning MESSAGE does not give is left out, and so is one
-new to NAMES once every number up to #xFFFF is given (counted in
-*PST-NAMES-LEFT-OUT*). Time in proportion to its properties and names."
+it, numbered as NAMES, a PST-NAME-MAP, numbers what it stands for
+\(PST-NAME-NUMBER). A named property whose meaning MESSAGE does not give is left
+out, and so is one NAMES can give no number. Time in proportion to its
+properties and names."
   (labels ((number (own id)
              (let ((name (gethash id own)))
-               (and name (or (gethash name names)
-                             (if (< (hash-table-count names) #x8000)
-                                 (setf (gethash name names) (+ #x8000 (hash-table-count names)))
-                                 (progn (when *pst-names-left-out* (incf *pst-names-left-out*))
-                                        nil))))))
+               (and name (pst-name-number names name))))
            (renamed (properties own)
              (loop for (tag . value) in properties
                    for id = (ldb (byte 16 16) tag)

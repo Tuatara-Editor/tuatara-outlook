@@ -34,11 +34,11 @@ nothing is left."
     (and (plusp (length label)) label)))
 
 (defun mailbox-identity (folder id sum)
-  "The identity of a message (MAILBOX-MESSAGE-IDENTITY) of FOLDER, its
+  "The identity of a message (MAILBOX-MESSAGE-IDENTITY): FOLDER, its
 Message-ID ID (NIL or empty when it has none) and SUM, a SHA-256 sum in
-hexadecimal: the three apart by tabs, the first two each on one line
-\(ONE-LINE, which leaves no tab), a Message-ID longer than *MAILBOX-ID-MOST*
-characters, which no mail program writes, as sha256: and its sum."
+hexadecimal, apart by tabs, the first two each on one line (ONE-LINE, which
+leaves no tab). A Message-ID longer than *MAILBOX-ID-MOST* characters, which no
+mail program writes, is given as sha256: and its sum."
   (let ((id (if id (one-line id) "")))
     (format nil "~a~c~a~c~a" (one-line folder) #\Tab
             (if (> (length id) *mailbox-id-most*) (format nil "sha256:~a" (octets-sha256 (string-octets id))) id)
@@ -87,18 +87,21 @@ that reader wrote it, its lines ending in line feeds alone."
     (mailbox-identity folder (mime-header part "message-id")
                       (octets-sha256 octets :start (mime-part-start part) :end end))))
 
-(defun mailbox-identity-p (text)
+(defun mailbox-identity-p (text &key numbered)
   "True when TEXT may be the identity of a message of a mailbox as its
 reader writes it (MAILBOX-MESSAGE-IDENTITY): a folder of no more than 16,384
 characters, a Message-ID of no more than *MAILBOX-ID-MOST* and a SHA-256 sum
-in hexadecimal, apart by tabs, each on one line as ONE-LINE leaves it (no
+\(SHA256-HEX-P), apart by tabs, each on one line as ONE-LINE leaves it (no
 control character, line separator or direction control), so that it is
-written in the labels journal as it is."
-  (let ((fields (uiop:split-string text :separator (string #\Tab))))
-    (and (= 3 (length fields))
+written in the labels journal as it is. With NUMBERED a number from 2 may
+follow, as the labels journal knows a message by that is alike in all three
+\(MAILBOX-NUMBER-IDENTITIES)."
+  (let* ((fields (uiop:split-string text :separator (string #\Tab))) (number (fourth fields)))
+    (and (or (= 3 (length fields))
+             (and numbered (= 4 (length fields)) (<= 1 (length number) 9) (every (lambda (c) (char<= #\0 c #\9)) number)
+                  (char/= #\0 (char number 0)) (string/= "1" number)))
          (<= (length (first fields)) 16384) (<= (length (second fields)) *mailbox-id-most*)
-         (= 64 (length (third fields)))
-         (every (lambda (c) (or (char<= #\0 c #\9) (char<= #\a (char-downcase c) #\f))) (third fields))
+         (sha256-hex-p (third fields))
          (every (lambda (field)
                   (and (notany (lambda (c) (control-code-p (char-code c))) field) (string= field (one-line field))))
                 fields))))
@@ -142,29 +145,35 @@ the messages."
                      (dolist (label new) (push (mailbox-label-line "+" label identity) lines)))))))
     (nreverse lines)))
 
+(defun mailbox-label-line-fields (line)
+  "The sign (#\\+ or #\\-), the label, cleaned as one typed, and the
+identity that LINE of a labels journal, or of a file of labels copied out,
+gives (MAILBOX-LABEL-LINE), three values; NIL when it is no such line."
+  (let* ((first (position #\Tab line))
+         (second (and first (position #\Tab line :start (1+ first))))
+         (label (and second (= 1 first) (find (char line 0) "+-")
+                     (mailbox-clean-label (subseq line 2 second)))))
+    (and label (< (1+ second) (length line))
+         (values (char line 0) label (subseq line (1+ second))))))
+
 (defun mailbox-replay-labels (lines)
-  "The labels LINES of a mailbox's journal leave (a list of lines, or a function
-of one argument calling it with each line in turn, as STATE-JOURNAL-CHANGE
-:PIECES gives them), a table from each message's
-identity to its labels in the order put on: each line + or -, a tab, a label,
-a tab and the identity, putting the label on or taking it off. A line that
-makes no sense is passed over, and how many were is a second value. Time
-grows with the lines, and with the log of the labels one message ends with."
+  "The labels LINES of a mailbox's journal leave, a table from each message's
+identity to its labels in the order put on. LINES is a list, or a function of
+one argument calling it with each line in turn, as STATE-JOURNAL-CHANGE
+:PIECES gives them; each line puts a label on or takes it off
+\(MAILBOX-LABEL-LINE-FIELDS). A line that makes no sense is passed over, and
+how many were is a second value. Time grows with the lines, and with the log of
+the labels one message ends with."
   (let ((put (make-hash-table :test 'equal)) (table (make-hash-table :test 'equal :synchronized t)) (bad 0))
     ;; each label on each message against the number of the line that last put it on
     (let ((number -1))
       (flet ((replay-line (line)
                (incf number)
-               (let* ((first (position #\Tab line))
-                      (second (and first (position #\Tab line :start (1+ first))))
-                      (label (and second (mailbox-clean-label (subseq line (1+ first) second))))
-                      (identity (and second (subseq line (1+ second)))))
-                 (cond ((not (and label (plusp (length identity))
-                                  (member (subseq line 0 first) '("+" "-") :test #'string=)))
-                        (unless (and (plusp (length line)) (char= (char line 0) #\@))
-                          (incf bad)))
-                       ((string= "+" line :end2 first) (setf (gethash (cons identity label) put) number))
-                       (t (remhash (cons identity label) put))))))
+               (multiple-value-bind (sign label identity) (mailbox-label-line-fields line)
+                 (case sign
+                   (#\+ (setf (gethash (cons identity label) put) number))
+                   (#\- (remhash (cons identity label) put))
+                   (t (unless (and (plusp (length line)) (char= (char line 0) #\@)) (incf bad)))))))
         (if (functionp lines)
             (funcall lines #'replay-line)
             (mapc #'replay-line lines))))
@@ -192,12 +201,13 @@ size, its sum and when its labels last changed, CHANGED, now when not given."
 (defun mailbox-journal-meta (lines)
   "What the latest @ line of the journal LINES tells (MAILBOX-META-LINE): a
 list of the file's name, its path, its size, its sum and when its labels
-changed, the size and the time as numbers; NIL for a journal with none."
+changed, the size and the time as numbers; NIL for a journal with none, or
+whose name there is empty, as none is known."
   (let ((fields (state-journal-meta lines "mailbox" 5)))
     (when fields
       (destructuring-bind (name path size sum changed) fields
         (let ((size (parse-integer size :junk-allowed t)) (changed (parse-integer changed :junk-allowed t)))
-          (and size changed (list name path size sum changed)))))))
+          (and size changed (plusp (length name)) (list name path size sum changed)))))))
 
 (defun mailbox-label-line (sign label identity)
   "The journal's line putting LABEL on the message IDENTITY, SIGN +, or
@@ -249,6 +259,22 @@ it is read with DELETED items or without: SUM, or SUM.with-deleted when
 deleted items are listed too, as *OUTLOOK-INCLUDE-DELETED* says unless given."
   (if deleted (concatenate 'string sum *mailbox-with-deleted-ending*) sum))
 
+(defun mailbox-journal-sum (name)
+  "The SHA-256 sum of the mailbox whose labels the journal named NAME keeps."
+  (subseq name 0 (or (search *mailbox-with-deleted-ending* name) (length name))))
+
+(defun mailbox-journal-name-p (name)
+  "True when NAME, a file of the labels directory, is a mailbox's journal: a
+sum (SHA256-HEX-P), with the ending of deleted items read or without. Lock
+files, files being written again and the names file earlier versions kept are
+not."
+  (let ((sum (mailbox-journal-sum name)))
+    (and (sha256-hex-p sum)
+         (or (string= name sum) (string= name (mailbox-labels-name sum t))))))
+
+(defparameter *mailbox-labels-file-heading* "# tuatara-outlook-labels 1"
+  "The first line of a file of a mailbox's labels copied out.")
+
 (defun mailbox-beside-path (mailbox)
   "The path of the file of labels that may lie beside the mailbox at MAILBOX:
 its name with .labels after it, the name a file of labels is copied out under
@@ -256,9 +282,9 @@ at first. It is only ever read."
   (concatenate 'string (native mailbox) ".labels"))
 
 (defun mailbox-read-labels (name &optional mailbox sum)
-  "The labels kept in the labels journal NAME (MAILBOX-LABELS-NAME), a table from each
-message's identity (MAILBOX-MESSAGE-IDENTITY) to its labels; empty when none
-are kept. They are a journal, every change a line added at its end, read from
+  "The labels kept in the labels journal NAME (MAILBOX-LABELS-NAME), a table
+from each message's identity (MAILBOX-MESSAGE-IDENTITY) to its labels; empty
+when none are kept. They are a journal, every change a line added at its end, read from
 the first (MAILBOX-REPLAY-LABELS), and written again shorter when it has
 grown long (STATE-JOURNAL-COMPACT). With MAILBOX, the mailbox's path, and SUM,
 its SHA-256 sum, and no journal yet, those of the file of labels beside the
@@ -288,6 +314,10 @@ made no sense, and words about a file beside it passed over."
       (multiple-value-bind (table bad) (mailbox-replay-labels lines)
         (values table (and (eq source :state) (mailbox-journal-meta lines)) (eq source :state) source bad note)))))
 
+(defun mailbox-labels-path (job)
+  "The path of the labels journal of JOB, a mailbox read."
+  (path-join (mailbox-label-directory) (mailbox-job-labels-name job)))
+
 (defun mailbox-note-mailbox (job meta)
   "Add a line to the labels journal of JOB, a mailbox just read, telling what
 mailbox it is (MAILBOX-META-LINE) when META, what the journal told before
@@ -296,15 +326,11 @@ sum, or none. When its labels last changed stays as it was. Nothing is
 written for a mailbox that has no journal; a lock not had in a few seconds
 leaves it for the next time."
   (let* ((now (mailbox-journal-meta (list (mailbox-meta-line job 0))))
-         (path (path-join (mailbox-label-directory) (mailbox-job-labels-name job))))
+         (path (mailbox-labels-path job)))
     (unless (equal (subseq now 0 4) (and meta (subseq meta 0 4)))
       (state-journal-append path (list (mailbox-meta-line job (or (fifth meta)
                                                                   (ignore-errors (file-write-date path))
                                                                   0)))))))
-
-(defun mailbox-labels-path (job)
-  "The path of the labels journal of JOB, a mailbox read."
-  (path-join (mailbox-label-directory) (mailbox-job-labels-name job)))
 
 (defun mailbox-keep-labels (job lines)
   "Have LINES, changes to the labels of JOB, a mailbox read, added to its
@@ -326,6 +352,14 @@ too."
   "The labels on ITEM of the mailbox JOB read, a list."
   (let ((identity (mailbox-item-identity item)))
     (and identity (mailbox-job-labels job) (values (gethash identity (mailbox-job-labels job))))))
+
+(defun mailbox-labels-same-p (one other)
+  "True when ONE and OTHER, tables from each message's identity to its labels
+\(MAILBOX-READ-LABELS), hold the same labels in the same order. Time grows with
+the messages labelled."
+  (and (= (hash-table-count one) (hash-table-count other))
+       (loop for identity being the hash-keys of one using (hash-value labels)
+             always (equal labels (gethash identity other)))))
 
 (defun mailbox-labels-used (job)
   "Every label on a message of the mailbox JOB read, each once, in order."

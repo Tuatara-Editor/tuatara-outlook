@@ -38,11 +38,17 @@ The label prompt offers only the labels of the mailbox it is in.
 
 The labels are kept for you alone in Tuatara's state directory
 (=~/.local/state/tuatara/outlook/labels/= unless =XDG_STATE_HOME= says
-otherwise), never in the mailbox nor beside it. A file is named by the mailbox's
-SHA-256 sum. Whenever that mailbox is opened again, a copy of it too, its labels
-come back, and a mailbox changed in any way starts with none. Labelling writes
-nothing near the mailbox. The words above a mailbox's list say where its labels
-are kept.
+otherwise), never in the mailbox nor beside it, in a labels file for each
+mailbox, named by its SHA-256 sum. Whenever that mailbox is opened again, a copy
+of it too, its labels come back, and a mailbox changed in any way starts with
+none. Labelling writes nothing near the mailbox.
+
+A mailbox read with its deleted items (=*outlook-include-deleted*=, chapter 7)
+has a labels file of its own, =.with-deleted= after the sum. Labels put on while
+the setting is on do not show while it is off, nor the other way round; each
+come back when the setting is as it was when they were put on.
+
+The words above a mailbox's list say where its labels are kept.
 
 ** Labels beside the mailbox
 
@@ -71,11 +77,6 @@ Message-ID forged or copied, the rest alike) are told apart by their order.
 The numbers its files are given are not used: they follow the order of the
 folder and change when deleted items are read or left out.
 
-Earlier releases summed a message's headers as they were written out, so a
-change to how they are written would have lost its labels. Labels kept that
-way are moved to the messages' new identities the first time the mailbox is
-read again, with lines added to the labels file saying so; none is lost.
-
 Each change is a line added to the end of the mailbox's labels file, in one
 write while holding the file's lock, so two sessions labelling the same mailbox
 lose nothing of each other's. The file is read from the first line, and written
@@ -83,11 +84,7 @@ again with only the labels it leaves once it has grown long.
 
 A line beginning =@= in each labels file says which mailbox it is for: its
 file's name, the path it was last opened from, its size, its SHA-256 sum and
-when its labels last changed. A file from before it existed still reads, and is
-given the line the next time its mailbox is opened.
-
-Labels from before the package read mailboxes itself stay in the labels file
-and the label manager shows them, but they show on no message.
+when its labels last changed.
 
 ** The label manager
 
@@ -131,14 +128,16 @@ then.
 |                   | mailbox the file is of, which gets its labels back     |
 |                   | after they were forgotten.                             |
 
-Each change is lines added to the mailbox's journal, so labels another session
-put on meanwhile stay. A =names= file in the labels directory, left by earlier
-versions, is ignored and can be deleted.
+Each change is lines added to the mailbox's labels file, so labels another
+session put on meanwhile stay. When another session holds the file for more than
+a few seconds the change is not made, and the manager says for how many labels.
 
-The manager reads and changes the journals in the background, so it never holds
-the editor up. The heading says what is under way, and a second change waits for
-the first. A file read by ~C-c i~ is accepted only when its sum is exactly 64
-lowercase hexadecimal digits, the name of a journal. Its file name is cut at 255
-characters and control characters in it become spaces.
+The manager reads and changes the labels files in the background, so it never
+holds the editor up. The heading says what is under way, and a second change
+waits for the first. A file read by ~C-c i~ is accepted only when its sum is
+exactly 64 lowercase hexadecimal digits. Its file name is cut at 255 characters
+and control characters in it become spaces. Its lines that make no sense, or
+name no message as outlook does, are left out, as are those past 1,000,000
+labels, and how many were is said.
 
 #+table: commands outlook-label-open outlook-label-rename outlook-labels-forget outlook-labels-export outlook-labels-import

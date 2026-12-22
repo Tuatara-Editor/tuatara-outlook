@@ -6,9 +6,9 @@
 ;;;; parts (MIME), each in an encoding of its own (base64, quoted-printable)
 ;;;; and a charset. It is read here from its octets, by positions in them,
 ;;;; never copied whole; a text part is decoded when it is shown, an attachment
-;;;; as the message is read. Parts
-;;;; within parts are read to a depth, and to a number of them, and a
-;;;; boundary that never comes leaves the rest of the message one part.
+;;;; as the message is read. Parts within parts are read to a depth, and to a
+;;;; number of them, and a boundary that never comes leaves the rest of the
+;;;; message one part.
 ;;;; HTML is read as text: its markup left out, links and pictures named,
 ;;;; nothing it points to fetched. Mail is written too, for the messages of a
 ;;;; mailbox read (items.lisp): parts in base64 or quoted-printable, headers
@@ -263,11 +263,11 @@ takes no text as large as itself. Time in proportion to OCTETS."
     out))
 
 (defun mime-quoted-printable (text)
-  "TEXT, a string (in UTF-8) or octets, its lines ended by line feeds (a
-carriage return before one left out), in quoted-printable (RFC 2045 6.7):
-each octet that is not printable ASCII, and = itself, written =XX, a space
-or tab at a line's end too; no line longer than 76 characters, the longer
-broken by a = at their end: the octets of those ASCII characters."
+  "TEXT, a string (in UTF-8) or octets, in quoted-printable (RFC 2045 6.7), as
+octets. Its lines end in line feeds, a carriage return before one left out.
+An octet that is not printable ASCII, = itself, and a space or tab at a line's
+end are written =XX; a line longer than 76 characters is broken by a = at the
+end of each piece."
   (let* ((octets (coerce (if (stringp text) (string-octets text) text) '(simple-array (unsigned-byte 8) (*))))
          (count (length octets))
          (out (make-array (+ 16 (* 3 count) (* 2 (ceiling (* 3 count) 75))) :element-type '(unsigned-byte 8)))
@@ -554,8 +554,10 @@ NIL for none."
 
 (defun mime-attachment-p (part body)
   "True when PART, a part made of no others, is an attachment of the message
-whose BODY is shown (a part, or NIL): one marked so, one with a name, or one
-that is not text, nor the text shown, nor a text another way of saying it."
+whose BODY is shown (a part, or NIL): one marked as one, one with a name, a
+message, one that is neither plain text nor HTML, or a second text of BODY's
+own type. A text of the other type says the same as BODY another way, and is
+none."
   (let ((type (mime-part-type part)))
     (or (equal (mime-part-disposition part) "attachment")
         (and (mime-part-name part) t)
@@ -727,23 +729,73 @@ decoded; NIL when it has none."
   "HTML elements that begin a line of their own.")
 
 (defun html-tag-name (html start end)
-  "The name of the HTML tag whose name may begin at START in HTML, after
-blanks, in small letters; \"\" when no letter or digit is there before END."
-  (let* ((from (or (position-if-not (lambda (c) (member c '(#\Space #\Tab #\Return #\Newline))) html
-                                    :start start :end end)
-                   end))
-         (to (or (position-if-not (lambda (c) (and (< (char-code c) 128) (alphanumericp c))) html :start from :end end)
-                 end)))
-    (nstring-downcase (subseq html from to))))
+  "The name of the HTML tag whose name begins at START in HTML, up to a
+blank, a / or END, in small letters."
+  (nstring-downcase (subseq html start (or (position-if (lambda (c) (find c '(#\Space #\Tab #\Return #\Newline #\/)))
+                                                        html :start start :end end)
+                                           end))))
+
+(defun html-at-p (html start text)
+  "True when TEXT stands in HTML at START."
+  (let ((end (+ start (length text))))
+    (and (<= end (length html)) (string= text html :start2 start :end2 end))))
+
+(defun html-comment-end (html start)
+  "Where the HTML comment beginning at START in HTML (its <!--) ends, past its
+-->, or --!> as browsers take it too; <!--> and <!---> are whole comments. NIL
+when it has no end."
+  (cond ((html-at-p html start "<!-->") (+ start 5))
+        ((html-at-p html start "<!--->") (+ start 6))
+        (t (loop for at = (search "--" html :start2 (+ start 4)) then (search "--" html :start2 (1+ at))
+                 while at
+                 when (html-at-p html at "-->") return (+ at 3)
+                 when (html-at-p html at "--!>") return (+ at 4)))))
+
+(defun html-tag-start-p (html at)
+  "True when the < at AT in HTML begins a tag or other markup: a letter, ! or
+? comes after it, or / and a letter. Any other is text, as browsers show it
+\(price < 100)."
+  (flet ((letter-p (at)
+           (and (< at (length html)) (char< (char html at) (code-char 128)) (alpha-char-p (char html at)))))
+    (or (letter-p (1+ at))
+        (and (< (1+ at) (length html))
+             (case (char html (1+ at))
+               ((#\! #\?) t)
+               (#\/ (letter-p (+ at 2))))))))
+
+(defun html-tag-end (html start last-double last-single)
+  "Where the HTML tag beginning at START in HTML ends, the position of its >,
+one within a quoted value passed over; NIL when no > comes. A quotation mark
+quotes only where a value begins, after =, and only when another comes after
+it: LAST-DOUBLE and LAST-SINGLE are where the last \" and the last ' in HTML
+are, or NIL. Time grows with the tag alone."
+  (let ((state :name) (i (1+ start)) (n (length html)))
+    (loop while (< i n)
+          do (let* ((c (char html i)) (blank (member c '(#\Space #\Tab #\Return #\Newline))))
+               (cond ((char= c #\>) (return i))
+                     ((eq state :name) (when (char= c #\=) (setf state :before-value)))
+                     (blank (when (eq state :value) (setf state :name)))
+                     ((eq state :before-value)
+                      (let ((last (case c (#\" last-double) (#\' last-single))))
+                        (if (and last (< i last))
+                            (setf i (position c html :start (1+ i)) state :name)
+                            (setf state :value)))))
+               (incf i)))))
 
 (defun html-text (html)
   "The text of HTML, as a message shows it, with its markup left out, scripts,
 styles and comments with it. Elements that make blocks are on lines of their
 own. A link is followed by its address in <>, when that is not its text. A
 picture is [picture: what it shows], its address said and not fetched.
-Entities are decoded and spaces run together as HTML runs them."
+Entities are decoded and spaces run together as HTML runs them.
+Left out too is the title in the page's head. Markup that is broken loses no
+text: a < that begins no tag is text, and so is a tag that never ends; after a
+comment, a script, a style or a title without an end, and for a tag whose
+quoted value runs over markup, how many characters are not shown is said in
+their place."
   (let ((out (make-array 1024 :element-type 'character :adjustable t :fill-pointer 0))
-        (i 0) (n (length html)) (pre 0) (link nil) (link-start 0))
+        (i 0) (n (length html)) (pre 0) (link nil) (link-start 0) (in-head nil)
+        (last-double (position #\" html :from-end t)) (last-single (position #\' html :from-end t)))
     (labels ((make-room (count)
                (let ((size (array-dimension out 0)) (need (+ (fill-pointer out) count)))
                  (when (> need size)
@@ -769,46 +821,68 @@ Entities are decoded and spaces run together as HTML runs them."
                                for c = (char text k)
                                do (if (member c '(#\Space #\Tab #\Return #\Newline))
                                       (unless blank (vector-push #\Space out) (setf blank t))
-                                      (progn (vector-push c out) (setf blank nil))))))))))
+                                      (progn (vector-push c out) (setf blank nil)))))))))
+             (rest-not-shown (from what)
+               (put (format nil "~%[~:d character~:p after ~a not shown: its end is missing]~%" (- n from) what))
+               (setf i n))
+             (link-ended ()
+               (when (and link (plusp (length link)))
+                 (let ((shown (string-trim " " (subseq out (min link-start (fill-pointer out))))))
+                   (when (and (string-not-equal shown link) (string-not-equal (format nil "mailto:~a" shown) link))
+                     (put (format nil " <~a>" link)))))
+               (setf link nil link-start (fill-pointer out)))
+             (tag (open close)
+               (let* ((ending (char= #\/ (char html (1+ open))))
+                      (name (html-tag-name html (if ending (+ open 2) (1+ open)) close))
+                      (tag (and (member name '("a" "img") :test #'string=) (subseq html open (1+ close)))))
+                 (setf i (1+ close))
+                 ;; a quoted value that runs over markup takes text with it, as in a mail program: said
+                 (when (and (find #\> html :start (1+ open) :end close) (find #\< html :start (1+ open) :end close))
+                   (put (format nil "~%[~:d characters of a tag not shown: a quoted value in it runs over markup]~%"
+                                (- close open 1))))
+                 (cond
+                   ((and (not ending)
+                         (or (member name '("script" "style") :test #'string=) (and in-head (string= name "title"))))
+                    ;; what they hold is no text: on to their end tag
+                    (let ((end (search (format nil "</~a" name) html :start2 i :test #'char-equal)))
+                      (if end (setf i end) (rest-not-shown i (format nil "<~a>" name)))))
+                   ((string= name "head") (setf in-head (not ending)))
+                   ((string= name "body") (setf in-head nil))
+                   ((string= name "pre")
+                    (if ending (setf pre (max 0 (1- pre))) (incf pre))
+                    (put (string #\Newline)))
+                   ((member name *html-block-tags* :test #'string=)
+                    (put (string #\Newline))
+                    (when (and (string= name "li") (not ending)) (put "• ")))
+                   ((member name '("td" "th") :test #'string=) (unless ending (put (string #\Tab))))
+                   ((string= name "a")
+                    (link-ended)
+                    (unless ending (setf link (html-attribute tag "href"))))
+                   ((string= name "img")
+                    (let ((alt (html-attribute tag "alt")) (source (html-attribute tag "src")))
+                      (put (format nil "[picture~@[: ~a~]~@[; ~a~]]"
+                                   (and alt (plusp (length alt)) alt)
+                                   (and source (if (cl-ppcre:scan "(?i)^(https?|ftp):" source)
+                                                   (format nil "from ~a, not fetched" source)
+                                                   source)))))))))
+             (markup (open)
+               (let* ((declaration (find (char html (1+ open)) "!?"))
+                      (close (if declaration
+                                 (position #\> html :start open)
+                                 (html-tag-end html open last-double last-single))))
+                 (cond ((null close) (text-run open n) (setf i n))
+                       (declaration (setf i (1+ close)))
+                       (t (tag open close))))))
       (loop while (< i n)
-            do (let ((open (position #\< html :start i)))
-                 (when (null open) (text-run i n) (return))
+            do (let ((open (or (position #\< html :start i) n)))
                  (text-run i open)
-                 (if (and (< (+ open 3) n) (string= "<!--" html :start2 open :end2 (+ open 4)))
-                     (setf i (let ((close (search "-->" html :start2 (+ open 4)))) (if close (+ close 3) n)))
-                     (let* ((close (or (xml-tag-end html open) (1- n)))
-                            (ending (and (< (1+ open) n) (char= #\/ (char html (1+ open)))))
-                            (name (html-tag-name html (if ending (+ open 2) (1+ open)) close))
-                            (tag (and (member name '("a" "img") :test #'string=) (subseq html open (1+ close)))))
-                       (setf i (1+ close))
-                       (cond
-                         ((and (not ending) (member name '("script" "style" "head" "xml" "object") :test #'string=))
-                          ;; what they hold is no text: on to their end
-                          (let ((end (search (format nil "</~a" name) html :start2 i :test #'char-equal)))
-                            (setf i (if end (let ((e (position #\> html :start end))) (if e (1+ e) n)) n))))
-                         ((string= name "pre")
-                          (if ending (setf pre (max 0 (1- pre))) (incf pre))
-                          (put (string #\Newline)))
-                         ((member name *html-block-tags* :test #'string=)
-                          (put (string #\Newline))
-                          (when (and (string= name "li") (not ending)) (put "• ")))
-                         ((member name '("td" "th") :test #'string=) (unless ending (put (string #\Tab))))
-                         ((and (string= name "a") (not ending))
-                          (setf link (html-attribute tag "href") link-start (fill-pointer out)))
-                         ((string= name "a")
-                          (when (and link (plusp (length link)))
-                            (let ((shown (string-trim " " (subseq out (min link-start (fill-pointer out))))))
-                              (when (and (string-not-equal shown link)
-                                         (string-not-equal (format nil "mailto:~a" shown) link))
-                                (put (format nil " <~a>" link)))))
-                          (setf link nil link-start (fill-pointer out)))
-                         ((string= name "img")
-                          (let ((alt (html-attribute tag "alt")) (source (html-attribute tag "src")))
-                            (put (format nil "[picture~@[: ~a~]~@[; ~a~]]"
-                                         (and alt (plusp (length alt)) alt)
-                                         (and source (if (cl-ppcre:scan "(?i)^(https?|ftp):" source)
-                                                         (format nil "from ~a, not fetched" source)
-                                                         source)))))))))))
+                 (cond ((= open n) (setf i n))
+                       ((not (html-tag-start-p html open)) (put "<") (setf i (1+ open)))
+                       ((html-at-p html open "<!--")
+                        (let ((end (html-comment-end html open)))
+                          (if end (setf i end) (rest-not-shown (+ open 4) "<!--"))))
+                       (t (markup open)))))
+      (link-ended)
       (html-text-tidied out))))
 
 (defun html-text-tidied (text)

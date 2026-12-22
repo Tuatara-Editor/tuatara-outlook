@@ -5,7 +5,7 @@
 ;;;; (revision 11.2, February 2025; section numbers below are of it), in its
 ;;;; three layers. The node database (NDB, 2.2) keeps nodes, each a number
 ;;;; (NID) naming its data and the nodes within it, in blocks of at most
-;;;; 8 KB found through two B-trees of 512-octet pages, and allocation maps
+;;;; 8 KiB found through two B-trees of 512-octet pages, and allocation maps
 ;;;; saying which 64-octet slots of the file are taken. The lists, tables and
 ;;;; properties (LTP, 2.3) keep a heap in a node's data, and on it a B-tree
 ;;;; of properties (a property context) or a table of rows (a table context).
@@ -16,7 +16,7 @@
 ;;;; time, only the B-trees' entries and the folders' rows kept meanwhile; the
 ;;;; B-trees, the allocation maps and the header last. Strings are written in
 ;;;; UTF-16; the data blocks permuted (NDB_CRYPT_PERMUTE, as Outlook writes
-;;;; them), cyclic (NDB_CRYPT_CYCLIC) or as they are. A file is at most 50 GB,
+;;;; them), cyclic (NDB_CRYPT_CYCLIC) or as they are. A file is at most 50 GiB,
 ;;;; the most Outlook takes. The ANSI format of Outlook 97 to 2002, its
 ;;;; numbers and offsets of four octets, is written too, for the tests of the
 ;;;; reader (pst-read.lisp).
@@ -33,9 +33,9 @@
 for 64 octets ([MS-PST] 2.2.2.7.2).")
 
 (defconstant +pst-largest-file+ (* 50 1024 1024 1024)
-  "The largest mailbox written, 50 GB: the most Outlook lets a Unicode mailbox
+  "The largest mailbox written, 50 GiB: the most Outlook lets a Unicode mailbox
 grow to as it is installed (its MaxLargeFileSize). The format itself goes
-further, to about 266 GB, where the density list can no longer number the
+further, to about 266 GiB, where the density list can no longer number the
 AMaps ([MS-PST] 2.2.2.7.4.1).")
 
 (defun pst-section-start (section)
@@ -53,7 +53,7 @@ at that AMap."
   "True when the part of the file SECTION's AMap maps holds a free page map
 \(FPMap, [MS-PST] 2.2.2.7.6), its third page: each 31,744th (an FPMap's 3,968
 bits, one for each PMap of eight AMaps) from the 8,192nd, the first 1,024
-PMaps, about 2 GB, being mapped by the header's own (1.3.2.8). An FMap and an
+PMaps, about 2 GiB, being mapped by the header's own (1.3.2.8). An FMap and an
 FPMap never fall in the same part."
   (and (>= section 8192) (zerop (mod (- section 8192) 31744))))
 
@@ -88,13 +88,12 @@ the messages written."
   (free '() :documentation "The stretches before the end given to nothing, each (START . END), latest first.")
   (next-block 1 :documentation "The counter of the next block's identifier.")
   (next-page 2 :documentation "The next page's identifier, even.")
-  (names (let ((names (make-hash-table :test 'equalp)))
-           (setf (gethash (cons *pst-common-guid* #x8501) names) #x8000
-                 (gethash (cons *pst-public-strings-guid* "Keywords") names) #x8001)
+  (names (let ((names (make-pst-name-map)))
+           (pst-name-number names (cons *pst-common-guid* #x8501))
+           (pst-name-number names (cons *pst-public-strings-guid* "Keywords"))
            names)
-         :documentation "A table numbering the named properties of the messages written, from (GUID . NAME) to a number
-from #x8000 (PST-RENAMED). Two of Outlook's own names are in it from the start, as libpff refuses a map with an empty
-stream.")
+         :documentation "The PST-NAME-MAP numbering the named properties of the messages written. Two of Outlook's own
+names are in it from the start, as libpff refuses a map with an empty stream.")
   (blocks (make-array 1024 :adjustable t :fill-pointer 0)
           :documentation "Three numbers for each block written, in the order of their identifiers: its identifier, where
 it is, how many octets of data.")
@@ -140,7 +139,7 @@ and never across a part of the file another AMap maps nor over its map pages
                    ((> (+ at size) (pst-section-start (1+ section))) (setf at (pst-section-data (1+ section))))
                    (t (return))))
     (when (> (+ at size) +pst-largest-file+)
-      (error "The mailbox would grow past ~d GB, the most Outlook takes" (floor +pst-largest-file+ (expt 1024 3))))
+      (error "The mailbox would grow past ~d GiB, the most Outlook takes" (floor +pst-largest-file+ (expt 1024 3))))
     (when (> at end) (pst-note-free writer end at))
     (setf (pst-writer-end writer) (+ at size))
     at))
@@ -241,18 +240,19 @@ SIBLOCK. Returns its BID; 0 for no entries."
                      do (pst-put block at nid word) (pst-put block (+ at word) data word)
                         (pst-put block (+ at word word) sub word))
                (cons (first (first group)) (pst-block writer block :internal t)))))
-      (when entries
-        (let ((leaves (mapcar #'leaf (pst-groups (sort (copy-list entries) #'< :key #'first) (floor room (* 3 word))))))
-          (if (null (rest leaves))
-              (return-from pst-subnode-tree (cdr (first leaves)))
-              (let ((block (pst-octets (+ head (* 2 word (length leaves))))))
-                (assert (<= (length leaves) (floor room (* 2 word))))
-                (setf (aref block 0) 2 (aref block 1) 1)
-                (pst-put block 2 (length leaves) 2)
-                (loop for (nid . bid) in leaves for at from head by (* 2 word)
-                      do (pst-put block at nid word) (pst-put block (+ at word) bid word))
-                (return-from pst-subnode-tree (pst-block writer block :internal t))))))
-      0)))
+      (if (null entries)
+          0
+          (let ((leaves (mapcar #'leaf (pst-groups (sort (copy-list entries) #'< :key #'first)
+                                                   (floor room (* 3 word))))))
+            (if (null (rest leaves))
+                (cdr (first leaves))
+                (let ((block (pst-octets (+ head (* 2 word (length leaves))))))
+                  (assert (<= (length leaves) (floor room (* 2 word))))
+                  (setf (aref block 0) 2 (aref block 1) 1)
+                  (pst-put block 2 (length leaves) 2)
+                  (loop for (nid . bid) in leaves for at from head by (* 2 word)
+                        do (pst-put block at nid word) (pst-put block (+ at word) bid word))
+                  (pst-block writer block :internal t))))))))
 
 (defun pst-node (writer nid data sub &optional (parent 0))
   "Enter the node NID in the node B-tree: its data tree DATA and subnode tree
@@ -396,11 +396,56 @@ octets counted and each AMap's free slots, a vector."
           do (pst-put contents at (logior k (ash (min 4095 (svref slots k)) 20)) 4))
     (pst-page writer #x86 contents :at #x4200)))
 
+(defparameter *pst-header-places*
+  '(:unicode (:size 564 :version 23 :next-page 32 :unique 40 :nids 44 :eof 184 :last-amap 192 :free 200 :nodes 216
+              :blocks 232 :amaps-valid 248 :maps 256 :sentinel 512 :crypt 513 :next-block 516 :whole-check 524)
+    :ansi (:size 512 :version 14 :next-page 28 :unique 32 :nids 36 :eof 168 :last-amap 172 :free 176 :nodes 184
+           :blocks 192 :amaps-valid 200 :maps 204 :sentinel 460 :crypt 461 :next-block 24))
+  "Where each field of the header of a mailbox begins ([MS-PST] 2.2.2.6), for
+each format, with the header's size and the version it gives. A position, an
+identifier or a size is a word of the format there, 8 octets or 4; NODES and
+BLOCKS are each the two words of a reference to a B-tree; MAPS is the 256
+octets of the maps no longer used.")
+
+(defun pst-write-header (writer &key eof last-amap free nodes blocks crypt)
+  "Write the header of the mailbox ([MS-PST] 2.2.2.6), the last part written:
+EOF the file's size, LAST-AMAP where its last AMap is, FREE how many octets
+are free, NODES and BLOCKS the roots of the two B-trees, each (BID . PLACE),
+and CRYPT the number of the encoding of its data; with its checks."
+  (let* ((places (getf *pst-header-places* (if (pst-writer-ansi-p writer) :ansi :unicode)))
+         (word (pst-writer-word writer))
+         (header (pst-octets (getf places :size))))
+    (flet ((put (field value &optional (octets word) (past 0))
+             (pst-put header (+ (getf places field) past) value octets)))
+      (replace header #(#x21 #x42 #x44 #x4E))
+      (replace header #(#x53 #x4D) :start1 8)
+      (pst-put header 10 (getf places :version) 2)
+      (pst-put header 12 19 2)
+      (setf (aref header 14) 1 (aref header 15) 1)
+      (put :next-block (* 4 (pst-writer-next-block writer)))
+      (put :next-page (pst-writer-next-page writer))
+      (put :unique 1 4)
+      (loop for last across (pst-writer-last-nids writer) for past from 0 by 4 do (put :nids last 4 past))
+      ;; the root (2.2.2.5)
+      (put :eof eof)
+      (put :last-amap last-amap)
+      (put :free free)
+      (loop for (field tree) in `((:nodes ,nodes) (:blocks ,blocks))
+            do (put field (car tree))
+               (put field (cdr tree) word word))
+      (put :amaps-valid 2 1)
+      (fill header #xFF :start (getf places :maps) :end (+ 256 (getf places :maps)))
+      (put :sentinel #x80 1)
+      (put :crypt crypt 1)
+      (pst-put header 4 (pst-crc header :start 8 :end (+ 8 471)) 4)
+      (when (getf places :whole-check) (put :whole-check (pst-crc header :start 8 :end (+ 8 516)) 4)))
+    (pst-write-at writer header 0)))
+
 (defun pst-finish (writer)
   "Write what ends the mailbox: the node and block B-trees, the maps, the
-density list (of the Unicode format alone), and last the header ([MS-PST]
-2.2.2.6) pointing at them, with its checks; the file padded to the end of
-the last part an AMap maps."
+density list (of the Unicode format alone), and last the header pointing at
+them (PST-WRITE-HEADER); the file padded to the end of the last part an AMap
+maps. Returns the file's size."
   (let* ((blocks (pst-writer-blocks writer))
          (nodes (sort (pst-writer-nodes writer) #'< :key #'first))
          (word (pst-writer-word writer))
@@ -432,56 +477,8 @@ the last part an AMap maps."
       (let ((last-amap (pst-section-start (1- sections)))
             (crypt (case (pst-writer-encoding writer) (:permute 1) (:cyclic 2) (t 0))))
         (when (< (pst-writer-end writer) eof) (pst-write-at writer (pst-octets 1) (1- eof)))
-        (when (pst-writer-ansi-p writer)
-          (let ((header (pst-octets 512)))
-            (replace header #(#x21 #x42 #x44 #x4E))
-            (replace header #(#x53 #x4D) :start1 8)
-            (pst-put header 10 14 2)
-            (pst-put header 12 19 2)
-            (setf (aref header 14) 1 (aref header 15) 1)
-            (pst-put header 24 (* 4 (pst-writer-next-block writer)) 4)
-            (pst-put header 28 (pst-writer-next-page writer) 4)
-            (pst-put header 32 1 4)
-            (loop for last across (pst-writer-last-nids writer) for at from 36 by 4 do (pst-put header at last 4))
-            ;; the root (2.2.2.5)
-            (pst-put header 168 eof 4)
-            (pst-put header 172 last-amap 4)
-            (pst-put header 176 free 4)
-            (pst-put header 184 (car nbt) 4)
-            (pst-put header 188 (cdr nbt) 4)
-            (pst-put header 192 (car bbt) 4)
-            (pst-put header 196 (cdr bbt) 4)
-            (setf (aref header 200) 2)
-            (fill header #xFF :start 204 :end 460)
-            (setf (aref header 460) #x80 (aref header 461) crypt)
-            (pst-put header 4 (pst-crc header :start 8 :end (+ 8 471)) 4)
-            (pst-write-at writer header 0)
-            (return-from pst-finish eof)))
-        (let ((header (pst-octets 564)))
-          (replace header #(#x21 #x42 #x44 #x4E))
-          (replace header #(#x53 #x4D) :start1 8)
-          (pst-put header 10 23 2)
-          (pst-put header 12 19 2)
-          (setf (aref header 14) 1 (aref header 15) 1)
-          (pst-put header 32 (pst-writer-next-page writer) 8)
-          (pst-put header 40 1 4)
-          (loop for last across (pst-writer-last-nids writer) for at from 44 by 4 do (pst-put header at last 4))
-          ;; the root (2.2.2.5)
-          (pst-put header 184 eof 8)
-          (pst-put header 192 last-amap 8)
-          (pst-put header 200 free 8)
-          (pst-put header 216 (car nbt) 8)
-          (pst-put header 224 (cdr nbt) 8)
-          (pst-put header 232 (car bbt) 8)
-          (pst-put header 240 (cdr bbt) 8)
-          (setf (aref header 248) 2)
-          (fill header #xFF :start 256 :end 512)
-          (setf (aref header 512) #x80 (aref header 513) crypt)
-          (pst-put header 516 (* 4 (pst-writer-next-block writer)) 8)
-          (pst-put header 4 (pst-crc header :start 8 :end (+ 8 471)) 4)
-          (pst-put header 524 (pst-crc header :start 8 :end (+ 8 516)) 4)
-          (pst-write-at writer header 0)
-          eof)))))
+        (pst-write-header writer :eof eof :last-amap last-amap :free free :nodes nbt :blocks bbt :crypt crypt)
+        eof))))
 
 ;;; Lists, tables and properties: the heap
 
@@ -696,7 +693,7 @@ subnode tree, two values."
                                              collect (let ((piece (subseq matrix (* start row-size)
                                                                           (* (min (length rows) (+ start per-block))
                                                                              row-size))))
-                                                       ;; every block but the last is a whole 8 KB (2.3.4.4)
+                                                       ;; every block but the last is a whole 8 KiB (2.3.4.4)
                                                        (if last piece (replace (pst-octets room) piece)))))
                                (nid (funcall nids #x1F)))
                           (push (list nid (pst-data-tree writer chunks) 0) (car subnodes))
@@ -797,7 +794,7 @@ tree, its size, and its properties as written."
          (attachments (pst-message-attachments message))
          (size (pst-message-size message))
          (time (or (pst-value given #x0E060040) (pst-value given #x00390040)
-                   (pst-number (pst-filetime (get-universal-time)) 8)))
+                   (pst-number (universal-time-filetime (get-universal-time)) 8)))
          (flags (let ((value (pst-value given #x0E070003)))
                   (if attachments
                       (logior #x10 (if value (octets-integer value 0 4) 0))
@@ -955,19 +952,18 @@ columns from (2.7.3.3); and the empty queues of searching (2.7.3.5)."
 \(NAMES . SOURCES): NAMES the path of the folder under the top of the
 mailbox, a list of names, and SOURCES what EACH, a function, makes a
 PST-MESSAGE of, or NIL to leave out, its named properties numbered anew for
-the mailbox (PST-RENAMED); each is made and written in turn, the
-message and its attachments in the file before the next is made. Beside them
-the folders every mailbox has: the top of the personal folders, deleted
-items, the root of searches and a search folder of spam (2.7.2). Data
-blocks are permuted, with ENCODING :cyclic encoded by NDB_CRYPT_CYCLIC, with
-:none written as they are; with FORMAT :ansi the mailbox is of the ANSI
-format of Outlook 97 to 2002, which the tests of the reader take. A message
-that cannot be written is an error, or with FAILED, a function of its source
-and the error, is given to FAILED and left out (a file that cannot be written
-is an error still), the blocks written for it
-named by nothing, and the rest are written. Returns
-the file's size and how many named properties were left out, a mailbox
-numbering 32,768 names at most (PST-RENAMED)."
+the mailbox (PST-RENAMED). Each is made and written in turn, the message and
+its attachments in the file before the next is made. Beside them are the
+folders every mailbox has: the top of the personal folders, deleted items,
+the root of searches and a search folder of spam (2.7.2). Data blocks are
+permuted, with ENCODING :cyclic encoded by NDB_CRYPT_CYCLIC, with :none
+written as they are. With FORMAT :ansi the mailbox is of the ANSI format of
+Outlook 97 to 2002, which the tests of the reader take. A message that cannot
+be written is an error, or with FAILED, a function of its source and the
+error, is given to FAILED and left out, the blocks written for it named by
+nothing; a file that cannot be written is an error still. Returns the file's
+size and how many named properties were left out, a mailbox numbering 32,768
+names at most (PST-NAME-NUMBER)."
   (let* ((writer (make-pst-writer fd path :encoding encoding :format format))
          (*pst-names-left-out* 0)
          (*random-state* (make-random-state t))

@@ -13,7 +13,7 @@ lays it out: the Unicode format of Outlook 2003 and later (=.pst=, and the
 offline =.ost= of Outlook 2003 to 2010) and the ANSI format of Outlook 97 to
 2002, its blocks as they are, permuted or cyclic.
 
-The offline mailboxes of Outlook 2013 and later (=.ost= of pages of 4 KB, their
+The offline mailboxes of Outlook 2013 and later (=.ost= of pages of 4 KiB, their
 blocks compressed) are not described by MS-PST. Such a mailbox is refused, and
 the refusal says so.
 
@@ -42,21 +42,28 @@ as an Outlook item holding every property the mailbox gives it, so that they can
 be copied out as either. Each attachment's contents are written a third time,
 as they are, in the file beside the message for the editor: what is written
 of a mailbox takes about three times the room of its attachments, and more
-than its messages' text. A contact is written as a vCard (=.vcf=). An
-appointment, a task or a journal entry is written as iCalendar (=.ics=); its
-organiser and attendees are written with their mail addresses, and one without
-an address is left out. What could not be read of a contact or an appointment
-is said in it, in lines named =X-TUATARA-READING-NOTE=. A distribution list, a
-note and any other item is written as a message.
+than its messages' text.
+
+A contact is written as a vCard (=.vcf=), and an appointment, a task or a
+journal entry as iCalendar (=.ics=). That is what opens from the list. Such a
+file has no place for everything the mailbox holds, so each is written as an
+Outlook item too, every property kept, to be copied out as one (chapter 6).
+Text held only as HTML or rich text is read as plain text. The file says in
+lines named =X-TUATARA-READING-NOTE= what it leaves out (its attachments, by
+name, and an organiser or attendees without a mail address), and what could not
+be read. A distribution list, a note and any other item is written as a
+message.
 
 A damaged mailbox is read as far as it can be. Every offset and size is
 checked, and every tree of the file is followed with each part seen once, so
 that reading it ends. Nothing in it is run.
 
 A message is read with no more than an eighth of the reader's memory, and never
-more than =*outlook-largest-file*= of its file, a part it names again and again
-counted each time. Its text and the attachments read by then are kept, and what
-is past them is said in the message.
+more than =*outlook-largest-file*= of its file. The values made of it are held
+to as many octets again, a part it names again and again counted each time, so
+that a message whose every part is named once is never cut short by them. Its
+text and the attachments read by then are kept, and what is past them is said
+in the message.
 
 On a mailbox of 1,000 messages carrying 750 MB of attachments, the package
 reads and writes its messages in 78 seconds and lists what it wrote in 0.3
@@ -98,10 +105,10 @@ Tuatara itself reads those.
 
 What was written of a mailbox is kept in Tuatara's cache after the list is
 closed. It is found again by the mailbox's SHA-256 sum and the options it was
-read with (=*outlook-include-deleted*=). A mailbox read by an earlier version
-of the package, which wrote less beside each message, is read again. Opening
-the same mailbox again, from this computer or from a server, sums it and lists
-it from what was kept, without reading it again.
+read with (=*outlook-include-deleted*=). Opening the same mailbox again, from
+this computer or from a server, sums it and lists it from what was kept,
+without reading it again. After an update of the package that reads more of a
+mailbox, it is read afresh once.
 
 It is cleared as Tuatara clears every entry of its cache: =*cache-keep*= after
 it was last used, one day as standard, never while the list is open, never when

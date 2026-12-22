@@ -28,31 +28,88 @@
 ;;; Failures and notes
 
 (defvar *pst-notes* nil
-  "While a message is read, a list in a cons of what was noted of it that did
-not stop it being read (a check that did not match, a value left out), the
-latest first; NIL otherwise.")
+  "While a message is read, a cons of what was noted of it that did not stop
+it being read (a check that did not match, a value left out): a list of words,
+the latest first, at most +PST-MOST-NOTES+, and how many more there were, or
+NIL for none (PST-NOTES-SAID). NIL otherwise.")
+
+(defconstant +pst-most-notes+ 100
+  "The most notes of one message kept in words; the rest are counted.")
+
+(defun pst-notes-said (notes)
+  "What was noted of a message in NOTES (*PST-NOTES*), a list of words in
+order, the last saying how many more there were past +PST-MOST-NOTES+."
+  (append (reverse (car notes))
+          (and (cdr notes)
+               (list (format nil "~:d more part~:p could not be read as they should, past the first ~:d said"
+                             (cdr notes) +pst-most-notes+)))))
 
 (defun pst-note (file format &rest arguments)
   "Note FORMAT with ARGUMENTS of the mailbox FILE (a PST-FILE): in the notes
 of the message being read (*PST-NOTES*) when there is one, and among FILE's
-problems, a kind of problem counted once said."
+problems (PST-PROBLEM) unless FILE is NIL."
   (let ((text (apply #'format nil format arguments)))
-    (when *pst-notes* (push text (car *pst-notes*)))
+    (when *pst-notes*
+      (if (< (length (car *pst-notes*)) +pst-most-notes+)
+          (push text (car *pst-notes*))
+          (setf (cdr *pst-notes*) (1+ (or (cdr *pst-notes*) 0)))))
     (when file (pst-problem file text))))
 
 ;;; The file
 
 (defvar *pst-budget* nil
-  "While a message is read (PST-READ-MESSAGE), what is left for it, a cons:
-the octets of blocks it may still read, counting a block each time it is
-read, its attachments and messages attached included; and the messages
-attached it may still read, however deep. NIL otherwise.")
+  "While a message, a folder's name, the message store or the map of named
+properties is read (WITH-PST-BUDGET), what is left for it, a cons: the octets
+it may still take (PST-SPEND), its attachments and messages attached
+included; and the messages attached it may still read, however deep. NIL
+otherwise.")
 
 (defvar *pst-message-budget* nil
-  "The most octets of blocks a message is read with, NIL for
+  "The most octets a message is read with (PST-SPEND), NIL for
 *OUTLOOK-LARGEST-FILE*: the reader shut in is given less, from the memory it
 may take (MAILBOX-MESSAGE-BUDGET), so that a message stops at its budget
 before memory runs out.")
+
+(defvar *pst-value-budget* nil
+  "While a message, a folder's name, the message store or the map of named
+properties is read (WITH-PST-BUDGET), the octets of values it may still make
+\(PST-SPEND-VALUE), as many as the octets of the mailbox it may read; NIL
+otherwise. A value of the heap counts each time it is named, and each record,
+cell or entry naming a value counts its own octets, so that what a message
+holds, each part named once, never comes to more than the blocks it is read
+from.")
+
+(defconstant +pst-folder-budget+ (* 4 1024 1024)
+  "The most octets the properties of one folder, or of the message store, are
+read with (WITH-PST-BUDGET), only those that are used read.")
+
+(defmacro with-pst-budget ((octets &optional (messages 0)) &body body)
+  "Run BODY with a budget of its own: OCTETS of the mailbox and MESSAGES
+attached (*PST-BUDGET*), and as many OCTETS of values made of them
+\(*PST-VALUE-BUDGET*)."
+  (let ((given (gensym "OCTETS")))
+    `(let* ((,given ,octets) (*pst-budget* (cons ,given ,messages)) (*pst-value-budget* ,given)) ,@body)))
+
+(defun pst-spend (octets)
+  "Take OCTETS from the budget of what is being read (*PST-BUDGET*), when it
+has one; a PST-UNREADABLE when that is more than is left."
+  (when (and *pst-budget* (minusp (decf (car *pst-budget*) octets)))
+    (pst-fail "it holds more than it is read with (~a for a message), each part counted as often as it is named"
+              (octets-words (or *pst-message-budget* *outlook-largest-file*)))))
+
+(defun pst-spend-value (octets)
+  "Take OCTETS from the values a message may still make (*PST-VALUE-BUDGET*),
+when it has a budget; a PST-UNREADABLE when that is more than is left."
+  (when (and *pst-value-budget* (minusp (decf *pst-value-budget* octets)))
+    (pst-fail "its values, each counted as often as it is named, come to more than it is read with (~a for a ~
+               message)"
+              (octets-words (or *pst-message-budget* *outlook-largest-file*)))))
+
+(defun pst-budget-spent-p ()
+  "True when the budget of what is being read is spent (PST-SPEND,
+PST-SPEND-VALUE): nothing more of it can be read."
+  (or (and *pst-budget* (minusp (car *pst-budget*)))
+      (and *pst-value-budget* (minusp *pst-value-budget*))))
 
 (defconstant +pst-most-attached-messages+ 256
   "The most messages attached a message is read with, counted across all its
@@ -60,7 +117,7 @@ attachments and theirs: those past them are listed as not read.")
 
 (defconstant +pst-most-levels+ 8
   "The deepest B-tree of the node database read: the root's level at most
-this. A mailbox of 50 GB needs four.")
+this. A mailbox of 50 GiB needs four.")
 
 (defconstant +pst-most-heap-levels+ 8
   "The most index levels a B-tree on a heap ([MS-PST] 2.3.2) is read with.")
@@ -94,8 +151,9 @@ number to (GUID . NAME).")
   (seen (make-hash-table :test 'equal) :documentation "The kinds of problem of PST-FILE said already."))
 
 (defun pst-problem (file text)
-  "Note TEXT among the problems of the mailbox FILE, once for each text: the
-first +PST-MOST-PROBLEMS+ kept in words, the rest only counted."
+  "Note TEXT among the problems of the mailbox FILE: the first
++PST-MOST-PROBLEMS+ in words, each text once; those after are only counted,
+each time they come."
   (unless (gethash text (pst-file-seen file))
     (when (<= (incf (pst-file-problem-count file)) +pst-most-problems+)
       (setf (gethash text (pst-file-seen file)) t)
@@ -135,7 +193,7 @@ Unicode format, 8,180 in the ANSI one ([MS-PST] 2.2.2.8)."
   "Read the header of the mailbox FILE ([MS-PST] 2.2.2.6): its format, how
 its blocks are encoded, and where the roots of its two B-trees are, returned
 as two conses (BID . OFFSET), of the nodes' and of the blocks'. A mailbox
-not of the formats [MS-PST] gives, the 4 KB pages of newer offline mailboxes
+not of the formats [MS-PST] gives, the 4 KiB pages of newer offline mailboxes
 among them, is refused saying so."
   (let* ((header (pst-read-at file 0 (min 564 (pst-file-size file))))
          (version (and (>= (length header) 12) (octets-integer header 10 2))))
@@ -144,7 +202,7 @@ among them, is refused saying so."
     (cond ((member version '(14 15)) (setf (pst-file-format file) :ansi))
           ((member version '(23 24 25 26 27 28 29 30 31 32 33 34 35)) (setf (pst-file-format file) :unicode))
           ((>= version 36)
-           (pst-fail "it is an offline mailbox of Outlook 2013 or later, with pages of 4 KB (format version ~d), ~
+           (pst-fail "it is an offline mailbox of Outlook 2013 or later, with pages of 4 KiB (format version ~d), ~
                       which [MS-PST] does not describe and which is not read"
                      version))
           (t (pst-fail "its format version, ~d, is none that [MS-PST] describes" version)))
@@ -357,10 +415,7 @@ budget (*PST-BUDGET*): a PST-UNREADABLE once that is spent."
             (pst-note file "the check (CRC) of block ~x does not match its data" bid))
           (unless (= (octets-integer octets (+ at 2) 2) (pst-signature ib bid))
             (pst-note file "the signature of block ~x does not match" bid))
-          (when (and *pst-budget* (minusp (decf (car *pst-budget*) cb)))
-            (pst-fail "the message holds more than the ~a it is read with, each part counted as often as it ~
-                       is named"
-                      (octets-words (or *pst-message-budget* *outlook-largest-file*))))
+          (pst-spend cb)
           (let ((data (subseq octets 0 cb)))
             (if (logtest bid 2)
                 data
@@ -426,6 +481,7 @@ named twice."
                    (dotimes (i count)
                      (let* ((at (+ head (* i width)))
                             (nid (logand #xFFFFFFFF (octets-integer data at word))))
+                       (pst-spend-value width)
                        (if (zerop own)
                            (setf (gethash nid table) (cons (octets-integer data (+ at word) word)
                                                            (octets-integer data (+ at word word) word)))
@@ -523,10 +579,14 @@ the node (PST-SUBNODES)."
 
 (defun pst-hnid-value (data hnid)
   "The octets the HNID ([MS-PST] 2.3.3.2) names in DATA, a PST-NODE-DATA: an
-item of the heap, or the data of a node within the node, held to
+item of the heap, counted against the budget each time it is named
+\(PST-SPEND-VALUE), or the data of a node within the node, held to
 *OUTLOOK-LARGEST-FILE*; an empty vector for 0."
   (cond ((zerop hnid) (pst-octets 0))
-        ((zerop (logand hnid #x1F)) (pst-heap-item (pst-node-data-hn data) hnid))
+        ((zerop (logand hnid #x1F))
+         (let ((octets (pst-heap-item (pst-node-data-hn data) hnid)))
+           (pst-spend-value (length octets))
+           octets))
         (t (let ((node (gethash hnid (pst-node-data-subnodes data))))
              (unless node (pst-fail "the value kept in node ~x within the node is not there" hnid))
              (pst-data-octets (pst-node-data-file data) (car node))))))
@@ -549,25 +609,29 @@ subnode tree SUB-BID, as a PST-NODE-DATA, checked to hold what SIGNATURE says
                 (= (pst-hn-signature hn) #xBC) (= signature #xBC)))
     (make-pst-node-data file hn (pst-subnodes file sub-bid))))
 
-(defun pst-read-properties (file data-bid sub-bid)
+(defun pst-read-properties (file data-bid sub-bid &key only)
   "The properties of the property context ([MS-PST] 2.3.3) on the node of
 the mailbox FILE whose data tree is DATA-BID and subnode tree SUB-BID, each
 \(TAG . VALUE): VALUE its octets as PST-MESSAGE keeps them, cut to its size
 for a fixed size; for an object, the four octets of the NID of the node
-within holding it. A value that cannot be read is noted and left out. The
-node's PST-NODE-DATA is the second value."
+within holding it. A value that cannot be read is noted and left out, and so,
+in one note, are all after it once the budget is spent (PST-SPEND-VALUE),
+each record counted for its 8 octets. With ONLY, a list of tags, the rest are
+passed over unread and uncounted. The node's
+PST-NODE-DATA is the second value."
   (let* ((data (pst-node-heap file data-bid sub-bid #xBC))
          (hn (pst-node-data-hn data))
          (records (pst-bth-records hn (pst-hn-root hn))))
     (values
-     (loop for (key . entry) in records
+     (loop for ((key . entry) . more) on records
            for id = (octets-integer key 0 2)
            for type = (and id (>= (length entry) 6) (octets-integer entry 0 2))
            for hnid = (and type (octets-integer entry 2 4))
            for size = (and type (pst-fixed-size type))
-           for value = (and type
+           for value = (and type (or (null only) (member (logior (ash id 16) type) only))
                             (handler-case
-                                (cond ((and size (<= size 4)) (subseq entry 2 (+ 2 size)))
+                                (cond ((progn (pst-spend-value 8) nil))
+                                      ((and size (<= size 4)) (subseq entry 2 (+ 2 size)))
                                       ((= type #x000D) (pst-number (pst-object-nid data hnid) 4))
                                       (t (let ((octets (pst-hnid-value data hnid)))
                                            (if (and size (< (length octets) size))
@@ -576,7 +640,10 @@ node's PST-NODE-DATA is the second value."
                               (pst-unreadable (condition)
                                 (pst-note file "property ~4,'0x~4,'0x could not be read: ~a" id type condition)
                                 nil)))
-           when value collect (cons (logior (ash id 16) type) value))
+           when value collect (cons (logior (ash id 16) type) value)
+           when (and more (pst-budget-spent-p))
+             do (pst-note file "~:d properties after it were not read" (length more))
+                (loop-finish))
      data)))
 
 (defun pst-read-table (file data-bid sub-bid)
@@ -585,7 +652,8 @@ FILE whose data tree is DATA-BID and subnode tree SUB-BID, in the order of
 the table's index of rows, each (ROW-ID . PROPERTIES), PROPERTIES each (TAG .
 VALUE) as PST-READ-PROPERTIES gives them, those of its own (the row's
 identifier and version) left out. A cell that cannot be read is noted and
-left out."
+left out, and so, in one note, is the rest of the table once the budget is
+spent (PST-SPEND)."
   (let* ((data (pst-node-heap file data-bid sub-bid #x7C))
          (hn (pst-node-data-hn data))
          (info (pst-heap-item hn (pst-hn-root hn))))
@@ -618,16 +686,27 @@ left out."
                  (unless (and octets (<= (+ at size) (length octets)))
                    (pst-fail "row ~d of the table lies past its rows" index))
                  (values octets at))))
-        (loop for (key . value) in (pst-bth-records hn (octets-integer info 10 4))
+        (loop with cut = nil
+              for ((key . value) . more) on (pst-bth-records hn (octets-integer info 10 4))
               for row-id = (octets-integer key 0 (length key))
               for index = (octets-integer value 0 (length value))
               collect (cons row-id
                             (handler-case
                                 (multiple-value-bind (octets base) (row index)
-                                  (pst-row-cells data octets base columns bitmap))
+                                  (multiple-value-bind (cells short) (pst-row-cells data octets base columns bitmap)
+                                    (setf cut short)
+                                    cells))
                               (pst-unreadable (condition)
                                 (pst-note file "a row of a table could not be read: ~a" condition)
-                                '()))))))))
+                                '())))
+              when (and (pst-budget-spent-p) (or more cut))
+                do (pst-note file "~a not read"
+                             (cond ((null more) "the rest of the last row of a table was")
+                                   (cut (format nil "the rest of that row of a table and the ~:d row~:p after it were"
+                                                (length more)))
+                                   (t (format nil "the ~:d row~:p after it in a table ~:[was~;were~]"
+                                              (length more) (rest more)))))
+                   (loop-finish))))))
 
 (defun pst-row-cells (data octets base columns bitmap)
   "The cells of a row of a table context, its octets in OCTETS from BASE,
@@ -635,38 +714,44 @@ each (TAG . VALUE) as PST-READ-PROPERTIES gives values: those COLUMNS, each
 \(TAG OFFSET WIDTH BIT), say are there in the bits from BITMAP on, but the
 row's own identifier and version. A value of eight octets or fewer is in the
 row, any other is named by an HNID there, four octets, and read from DATA, a
-PST-NODE-DATA; one that cannot be read is noted and left out."
-  (loop for (tag offset width bit) in columns
-        for fixed = (pst-fixed-size (pst-property-type tag))
-        for at = (+ base bitmap (floor bit 8))
-        when (and (not (member tag '(#x67F20003 #x67F30003)))
-                  (< at (length octets))
-                  (logbitp (- 7 (mod bit 8)) (aref octets at)))
-          append (handler-case
-                     (let ((cell (subseq octets (+ base offset) (+ base offset width))))
-                       (list (cons tag (cond ((and fixed (<= fixed 8))
-                                              (if (>= width fixed)
-                                                  (subseq cell 0 fixed)
-                                                  (pst-fail "a cell of ~d octets holds a value of ~d" width fixed)))
-                                             ((< width 4)
-                                              (pst-fail "a cell of ~d octets holds no reference to its value" width))
-                                             (t (pst-hnid-value data (octets-integer cell 0 4)))))))
-                   (pst-unreadable (condition)
-                     (pst-note (pst-node-data-file data) "a cell of a table could not be read: ~a" condition)
-                     '()))))
+PST-NODE-DATA; one that cannot be read is noted and left out. The second value
+is true when the budget was spent before every column was looked at."
+  (let ((cut nil))
+    (values
+     (loop for (tag offset width bit) in columns
+           for fixed = (pst-fixed-size (pst-property-type tag))
+           for at = (+ base bitmap (floor bit 8))
+           until (and (pst-budget-spent-p) (setf cut t))
+           when (and (not (member tag '(#x67F20003 #x67F30003)))
+                     (< at (length octets))
+                     (logbitp (- 7 (mod bit 8)) (aref octets at)))
+             append (handler-case
+                        (let ((cell (progn (pst-spend-value width)
+                                           (subseq octets (+ base offset) (+ base offset width)))))
+                          (list (cons tag (cond ((and fixed (<= fixed 8))
+                                                 (if (>= width fixed)
+                                                     (subseq cell 0 fixed)
+                                                     (pst-fail "a cell of ~d octets holds a value of ~d" width fixed)))
+                                                ((< width 4)
+                                                 (pst-fail "a cell of ~d octets holds no reference to its value" width))
+                                                (t (pst-hnid-value data (octets-integer cell 0 4)))))))
+                      (pst-unreadable (condition)
+                        (pst-note (pst-node-data-file data) "a cell of a table could not be read: ~a" condition)
+                        '())))
+     cut)))
 
 ;;; Messaging: named properties and the message store
 
 (defun pst-names (file)
   "The map of named properties of the mailbox FILE ([MS-PST] 2.4.7), read
-once, as the mailbox is opened (PST-OPEN), under a budget of its own, never
-a message's: a table from each property number from #x8000 to (GUID . NAME)
+once, as the mailbox is opened (CALL-WITH-PST-FILE), under a budget of its
+own, never a message's: a table from each property number from #x8000 to (GUID . NAME)
 \(PST-NAME-TABLE). Empty when the map cannot be read, noted among the
 mailbox's problems and kept as its NAMES-FAILURE."
   (or (pst-file-names file)
       (setf (pst-file-names file)
             (handler-case
-                (let ((*pst-budget* (cons *outlook-largest-file* 0)))
+                (with-pst-budget (*outlook-largest-file*)
                   (multiple-value-bind (data sub) (pst-find-node file #x61)
                     (if data
                         (let ((properties (pst-read-properties file data sub)))
@@ -680,7 +765,7 @@ mailbox's problems and kept as its NAMES-FAILURE."
 
 (defun pst-entry-nid (entry-id)
   "The node number an entry identifier ([MS-PST] 2.4.3.2), ENTRY-ID's octets,
-names: its last four octets; NIL when it is too short to be one."
+names: its last four octets; NIL when it is not 24 octets long, as one is."
   (and entry-id (= (length entry-id) 24) (octets-integer entry-id 20 4)))
 
 (defun pst-store (file)
@@ -692,7 +777,9 @@ read."
   (handler-case
       (multiple-value-bind (data sub) (pst-find-node file #x21)
         (unless data (pst-fail "it has no message store"))
-        (let ((properties (pst-read-properties file data sub)))
+        (let ((properties (with-pst-budget (+pst-folder-budget+)
+                            (pst-read-properties file data sub :only '(#x3001001F #x3001001E #x0FF90102 #x35E00102
+                                                                       #x35E30102)))))
           (values (let ((name (pst-display-name properties)))
                     (and name (plusp (length name)) name))
                   (pst-value properties #x0FF90102)
@@ -734,7 +821,9 @@ one, else the eight-bit one (PST-STRING-TEXT); NIL when they give none."
 the data tree DATA-BID and subnode tree SUB-BID: its display name, \"\" for
 none; NIL, noted, when its properties cannot be read."
   (handler-case
-      (or (pst-display-name (pst-read-properties file data-bid sub-bid)) "")
+      (or (pst-display-name (with-pst-budget (+pst-folder-budget+)
+                              (pst-read-properties file data-bid sub-bid :only '(#x3001001F #x3001001E))))
+          "")
     (pst-unreadable (condition)
       (pst-problem file (format nil "folder ~x could not be read: ~a" nid condition))
       nil)))
@@ -771,19 +860,12 @@ in the order of their NIDs, as the nodes' B-tree links each to its parent."
 PST-MESSAGE's NAMES keeps it, from the map of the mailbox FILE (PST-NAMES).
 When the map could not be read, the message's notes say which of them
 stand for nothing known. Time grows with the properties."
-  (let ((names (pst-names file)) (used '()) (unknown '()) (seen (make-hash-table)))
-    (dolist (properties lists)
-      (loop for (tag) in properties
-            for id = (ldb (byte 16 16) tag)
-            for name = (and (>= id #x8000) (gethash id names))
-            do (when (and (>= id #x8000) (not (gethash id seen)))
-                 (setf (gethash id seen) t)
-                 (if name (push (cons id name) used) (push id unknown)))))
+  (multiple-value-bind (used unknown) (pst-names-among (pst-names file) lists)
     (when (and unknown (pst-file-names-failure file))
       (pst-note nil "named properties ~{~4,'0x~^, ~} stand for nothing known: the map of named properties ~
                      could not be read (~a)"
                 (sort unknown #'<) (pst-file-names-failure file)))
-    (nreverse used)))
+    used))
 
 (defun pst-attachment-in (file node depth seen)
   "The properties of the attachment whose node within its message is NODE,
@@ -855,14 +937,14 @@ attachment that cannot be read is one whose name says so."
 
 (defun pst-read-message (file nid)
   "The message NID of the mailbox FILE, a PST-MESSAGE (PST-MESSAGE-IN); a
-PST-UNREADABLE saying why when it cannot be read at all. It reads no more
-than *PST-MESSAGE-BUDGET* octets of blocks, a block named twice counted
-twice, and no more than +PST-MOST-ATTACHED-MESSAGES+ messages attached, its
+PST-UNREADABLE saying why when it cannot be read at all. It takes no more
+than *PST-MESSAGE-BUDGET* octets (PST-SPEND), a block or a value named twice
+counted twice, and no more than +PST-MOST-ATTACHED-MESSAGES+ messages attached, its
 attachments and theirs together (*PST-BUDGET*): what is past them is listed
 as not read."
   (multiple-value-bind (data sub) (pst-find-node file nid)
     (unless data (pst-fail "message ~x is not in the nodes' B-tree" nid))
-    (let ((*pst-budget* (cons (or *pst-message-budget* *outlook-largest-file*) +pst-most-attached-messages+)))
+    (with-pst-budget ((or *pst-message-budget* *outlook-largest-file*) +pst-most-attached-messages+)
       (pst-message-in file data sub 0 (list data)))))
 
 ;;; Messaging: the folders listed
@@ -910,17 +992,22 @@ longer than +PST-MOST-PATH-OCTETS+ octets, to the room left but to no fewer
 than 16 octets (FIT-NAME); then told apart from every name in USED, those of
 the folders beside it, compared without case, and from every name the reader
 writes a file by there (PST-WRITTEN-NAME-P), by (2), (3) after it, and
-noted there. Folders whose names differ only in case so stay apart on a file
+noted there: USED is a table from each name in small letters to the last number
+given after it, or T. Folders whose names differ only in case so stay apart on a file
 system that ignores case. The step is the first value; the second is the
 name as the list shows it: the step, or when it was cut, NAME whole with the
 same number after it."
   (let* ((taken (reduce #'+ above :key (lambda (step) (1+ (length (string-octets step))))))
-         (base (fit-name name :most (max 16 (- +pst-most-path-octets+ taken 12)))))
-    (loop for count from 1
+         (base (fit-name name :most (max 16 (- +pst-most-path-octets+ taken 12))))
+         (alike (string-downcase base))
+         (last (gethash alike used)))
+    (loop for count from (if (integerp last) (1+ last) 1)
           for step = (if (= count 1) base (format nil "~a (~d)" base count))
           for key = (string-downcase step)
           unless (or (gethash key used) (pst-written-name-p key))
-            do (setf (gethash key used) t)
+            do (setf (gethash key used) t
+                     ;; every number to COUNT is taken for this name: the next folder of it looks past them
+                     (gethash alike used) count)
                (return (values step (cond ((eq base name) step)
                                           ((= count 1) name)
                                           (t (format nil "~a (~d)" name count))))))))
@@ -957,7 +1044,7 @@ long is cut. The second value lists each folder whose path was cut so, as
                      (walk-children folder path names depth listing))))
                (walk-children (folder path names depth listing)
                  (let ((used (make-hash-table :test 'equal)))
-                   (dolist (child (sort (copy-list (pst-read-folder-children folder)) #'<))
+                   (dolist (child (pst-read-folder-children folder))
                      (multiple-value-bind (step shown) (pst-folder-step path (folder-name child) used)
                        (walk child (append path (list step)) (append names (list shown)) (1+ depth) listing))))))
         (multiple-value-bind (step shown)

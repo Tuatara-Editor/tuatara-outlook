@@ -447,7 +447,8 @@ follows it begins, past the space that may end it."
          (word (progn (loop while (and (< i n) (let ((o (aref octets i))) (or (<= 97 o 122) (<= 65 o 90)))) do (incf i))
                       (octets-latin-1 octets :start start :end i)))
          (parameter (let ((p i))
-                      (when (and (< p n) (= (aref octets p) 45)) (incf p))
+                      ;; a - is a number's sign only before a digit; otherwise it is text
+                      (when (and (< (1+ p) n) (= (aref octets p) 45) (<= 48 (aref octets (1+ p)) 57)) (incf p))
                       (loop while (and (< p n) (<= 48 (aref octets p) 57) (< (- p i) 10)) do (incf p))
                       (prog1 (and (> p i) (ignore-errors (parse-integer (octets-latin-1 octets :start i :end p))))
                         (setf i p)))))
@@ -529,7 +530,11 @@ itself as a second value."
                              (setf star nil)
                              (unless (and html (member word '("htmltag" "mhtmltag") :test #'string=))
                                (setf skip t)))
-                           (cond ((member word *rtf-skipped-groups* :test #'string=) (setf skip t))
+                           (cond ((string= word "bin")
+                                  ;; so many octets of data, whatever they are; a number past the end is a
+                                  ;; false one, and hides nothing
+                                  (when (<= 0 (or parameter 0) (- n i)) (incf i (or parameter 0))))
+                                 ((member word *rtf-skipped-groups* :test #'string=) (setf skip t))
                                  ((string= word "fromhtml") (setf html t))
                                  ((string= word "htmlrtf") (setf html-skip (not (eql parameter 0))))
                                  ((string= word "ansicpg")

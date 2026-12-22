@@ -111,7 +111,7 @@ those it has, who it is from and to, its subject, dates and Message-ID."
                        (list "To" (one-line (mail-to mail)))
                        (list "Cc" (one-line (mail-cc mail)))
                        (list "Bcc" (one-line (mail-bcc mail)))
-                       (list "Subject" (or (one-line (mail-subject mail)) "(none)") :strong)
+                       (list "Subject" (subject-shown (mail-subject mail) "(none)") :strong)
                        (list "Sent" (or (time-words (mail-sent mail)) (one-line (mail-date-text mail))))
                        (list "Received" (time-words (mail-received mail)))
                        (list "Message-ID" (one-line (mail-message-id mail))))))
@@ -210,7 +210,7 @@ point at its start."
 (defun mail-show-message (mail name)
   "Show MAIL, a message read already (one attached to another), in a buffer
 of its own called NAME (made unique)."
-  (let ((buffer (make-buffer (unique-buffer-name (or (one-line name) "(no subject)")))))
+  (let ((buffer (make-buffer (unique-buffer-name (subject-shown name)))))
     (set-major-mode buffer 'outlook-view-mode)
     (setf (buffer-read-only-p buffer) t)
     (mail-render buffer mail)
@@ -473,14 +473,17 @@ is not cut off; as long for their width as A4.")
 
 (defparameter *mail-fetching-pattern*
   (concatenate 'string
-               "(?i)(?:\\b(?:src|srcset|background|poster|data|ping)\\s*=\\s*[\"']?(?:[^\"'>]*,\\s*)?"
-               "|url\\(\\s*[\"']?|@import\\s+[\"']"
-               "|<(?:link|image|use)\\b[^>]*\\b(?:xlink:)?href\\s*=\\s*[\"']?)\\s*(?:https?:)?//")
+               "(?i)(?:\\b(?:src|srcset|background|poster|data|ping)\\s*=\\s*"
+               "(?:\"(?:[^\">]*,)?\\s*|'(?:[^'>]*,)?\\s*|[^\\s\"'<>=]*,)?"
+               "|url\\(\\s*(?:[\"']\\s*)?|@import\\s+[\"']\\s*"
+               "|<(?:link|image|use)\\b[^<>]*\\b(?:xlink:)?href\\s*=\\s*(?:[\"']\\s*)?)(?:https?:)?//")
   "What in a message's HTML, its entities read as the characters they stand
 for, would fetch a picture, a style or the like from the internet when it is
 shown: an address in src, srcset, background, poster, data or ping, in url( ),
 after @import, or in the href of link, and of image and use in SVG. Never
-fetched here, only counted.")
+fetched here, only counted. Written so that looking through HTML takes time in
+proportion to it: no part of it looks past the quotation mark or the < that
+ends what it is in, or past the space or = that ends a value not quoted.")
 
 (defun mail-content-id (text)
   "TEXT, a Content-ID or what follows cid: in HTML, as the two are compared,
@@ -508,7 +511,7 @@ how many pictures, styles and the like it would fetch from the internet
                        ((gethash attachment written))
                        (t (let* ((type (native-file-type (or (mail-attachment-name attachment) "")))
                                  (name (format nil "part-~d~@[.~a~]" (incf count)
-                                               (and type (cl-ppcre:scan "^[A-Za-z0-9]{1,5}$" type) type))))
+                                               (and type (cl-ppcre:scan "^[A-Za-z0-9]{1,5}\\z" type) type))))
                             (write-new-file (path-join directory name) (mail-attachment-contents attachment))
                             (setf (gethash attachment written) name))))))
              :simple-calls t)
@@ -584,7 +587,7 @@ none); FETCHING, how many things it would fetch from the internet."
   :doing "Drawing the message"
   :description (format nil
                        "Drawing ~a as it looks"
-                       (or (one-line (mail-subject (mail-pages-job-mail job))) "a message"))
+                       (subject-shown (mail-subject (mail-pages-job-mail job)) "a message"))
   :verb "draw the message"
   :left-words "nothing drawn"
   :at-exit :quiet)

@@ -2,11 +2,10 @@
 ;;;; Copyright (C) 2026 Michael A Jones.  GPL-3.0-or-later; see LICENSE.
 ;;;;
 ;;;; A message read from an Outlook item (.msg), a saved mail (.eml) or a
-;;;; mailbox (.pst, .ost) becomes one MAIL, shown one way
-;;;; whichever it came from (view.lisp). Its texts come in many encodings,
-;;;; named by a charset (MIME) or a code page (Outlook); both are read
-;;;; leniently, an octet that is not of the encoding shown as such, never an
-;;;; error.
+;;;; mailbox (.pst, .ost) becomes one MAIL, shown one way whichever it came
+;;;; from (view.lisp). Its texts come in many encodings, named by a charset
+;;;; (MIME) or a code page (Outlook); both are read leniently, an octet that is
+;;;; not of the encoding shown as such, never an error.
 
 (in-package #:outlook)
 
@@ -106,7 +105,7 @@ left out, EARLIER-UNREAD how many could not be read."
   (received nil :documentation "When MAIL was received, a universal time, or NIL.")
   (date-text nil :documentation "The date of MAIL as the item writes it, when it could not be read as a time.")
   (message-id nil :documentation "The message identifier of MAIL.")
-  (details '() :documentation "More of what MAIL says of itself, each (LABEL . TEXT).")
+  (details-noted '() :documentation "MAIL-DETAILS, the latest first.")
   (body nil :documentation "The text of MAIL to show, read from its BODY-KIND.")
   (body-kind nil :documentation "What MAIL-BODY is read from, :plain, :html, :rtf, or NIL for none.")
   (html nil
@@ -123,7 +122,17 @@ out of its EARLIER, past the most shown (*MAIL-EARLIER-MOST*).")
   (earlier-unread 0
                   :documentation "How many earlier messages of the conversation of MAIL could not be read for their
 attachments (MAIL-READ-EARLIER).")
-  (notes '() :documentation "What could not be read of MAIL, in words."))
+  (notes-noted '() :documentation "MAIL-NOTES, the latest first."))
+
+(defun mail-details (mail)
+  "More of what MAIL says of itself, each (LABEL . TEXT), in the order they
+were added (MAIL-DETAIL): a new list."
+  (reverse (mail-details-noted mail)))
+
+(defun mail-notes (mail)
+  "What could not be read of MAIL, in words, in the order it was noted
+\(MAIL-NOTE): a new list."
+  (reverse (mail-notes-noted mail)))
 
 (define-record (mail-attachment (:copier nil))
   "An attachment of a MAIL. NAME is as the item gives it. OCTETS is its
@@ -162,32 +171,45 @@ an embedded object).")
           :documentation "For an attachment of an earlier message of the conversation held without its contents,
 \(PATH . INDEX): the file of that message and the place of MAIL-ATTACHMENT among its attachments, from 0."))
 
+(defun subject-shown (subject &optional (none "(no subject)"))
+  "SUBJECT, a message's, as it is shown: on one line, NONE for NIL or an empty
+one."
+  (let ((subject (one-line subject)))
+    (if (and subject (plusp (length (string-trim " " subject)))) subject none)))
+
 (defun mail-note (mail format &rest arguments)
   "Add to MAIL's notes what could not be read, FORMAT with ARGUMENTS."
-  (setf (mail-notes mail) (append (mail-notes mail) (list (apply #'format nil format arguments)))))
+  (push (apply #'format nil format arguments) (mail-notes-noted mail)))
 
 (defun mail-detail (mail label text)
   "Add LABEL with TEXT to what MAIL says of itself, when TEXT is not NIL or empty."
   (when (and text (plusp (length (princ-to-string text))))
-    (setf (mail-details mail) (append (mail-details mail) (list (cons label (princ-to-string text)))))))
+    (push (cons label (princ-to-string text)) (mail-details-noted mail))))
 
 (defun mail-unnamed-attachment (index &optional type)
   "The name of the INDEXth attachment of a message (from 1) that gives it
 none: attachment and its number, with its TYPE after it when given."
   (format nil "attachment ~d~@[ (~a)~]" index type))
 
+(defun mail-person-parts (name address &optional (clean #'identity))
+  "NAME and ADDRESS of a person without the spaces around them, each made as
+CLEAN, a function of the text, makes it, as two values: either NIL when there
+is nothing of it, and NAME when it is ADDRESS again."
+  (flet ((part (text)
+           (let ((text (and text (string-trim " " text)))) (and text (plusp (length text)) (funcall clean text)))))
+    (let ((name (part name)) (address (part address)))
+      (values (and name (not (and address (string-equal name address))) name) address))))
+
 (defun mail-person (name address &optional type)
   "A sender or a recipient as written to be read, as NAME <ADDRESS>, the address
 with its TYPE when that is not Simple Mail Transfer Protocol (SMTP) (Exchange
 \(EX): /O=...); either alone when the other is missing or the same; NIL for
 neither."
-  (let ((name (and name (plusp (length (string-trim " " name))) (string-trim " " name)))
-        (address (and address (plusp (length (string-trim " " address)))
-                      (if (and type (plusp (length type)) (string-not-equal type "SMTP"))
-                          (format nil "~a: ~a" type (string-trim " " address))
-                          (string-trim " " address)))))
-    (cond ((and name address (string-not-equal name address)) (format nil "~a <~a>" name address))
-          (t (or address name)))))
+  (multiple-value-bind (name address) (mail-person-parts name address)
+    (let ((address (if (and address type (plusp (length type)) (string-not-equal type "SMTP"))
+                       (format nil "~a: ~a" type address)
+                       address)))
+      (if (and name address) (format nil "~a <~a>" name address) (or address name)))))
 
 ;;; Encodings
 
@@ -209,10 +231,22 @@ CHARSET-TEXT takes it (1252 windows-1252, 65001 utf-8); NIL for none."
 1900 to the end of 9999 in universal time; dates outside are taken for none."
   (and (integerp time) (<= 0 time (load-time-value (encode-universal-time 59 59 23 31 12 9999 0)))))
 
-(defun filetime-universal-time (filetime)
+(defconstant +filetime-second+ 10000000
+  "The steps of 100 nanoseconds in a second, as a FILETIME counts them.")
+
+(defconstant +filetime-epoch+ 9435484800
+  "The seconds from the start of 1601, where a FILETIME counts from, to the
+start of 1900, where a universal time does.")
+
+(defun filetime-universal-time (filetime &key any-year)
   "The universal time of the file time (FILETIME), a count of 100-nanosecond
 steps since 1601 as Windows keeps times, to the second; NIL for none (0) or one
-outside 1900 to 9999 (MAIL-TIME-P)."
-  (and (integerp filetime)
-       (let ((time (- (floor filetime 10000000) 9435484800)))
-         (and (mail-time-p time) time))))
+outside 1900 to 9999 (MAIL-TIME-P), or with ANY-YEAR outside 1601 to 9999."
+  (and (integerp filetime) (plusp filetime)
+       (let ((time (- (floor filetime +filetime-second+) +filetime-epoch+)))
+         (and (mail-time-p (if any-year (max 0 time) time)) time))))
+
+(defun universal-time-filetime (time)
+  "The universal time TIME as Windows keeps times (a FILETIME), the inverse of
+FILETIME-UNIVERSAL-TIME."
+  (* (+ time +filetime-epoch+) +filetime-second+))

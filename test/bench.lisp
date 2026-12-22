@@ -53,7 +53,7 @@ a few lines, two recipients and, for each hundredth, a small attachment."
                      (outlook::pst-property #x0065001F (format nil "tui~d@example.org" (mod i 50)))
                      (outlook::pst-property #x0064001F "SMTP")
                      (outlook::pst-property #x00390040
-                                            (outlook::pst-filetime (+ (encode-universal-time 0 15 9 30 4 2020 0)
+                                            (outlook::universal-time-filetime (+ (encode-universal-time 0 15 9 30 4 2020 0)
                                                                       (* i 3600))))
                      (outlook::pst-property #x0E070003 (if (evenp i) 1 0))
                      (outlook::pst-property #x1000001F

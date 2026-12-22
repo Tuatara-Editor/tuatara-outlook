@@ -41,7 +41,10 @@ you may not write: the message line says why, before anything is written.
 ** Files, one for each message
 
 ~e~ writes internet mail as it was written of the mailbox. ~m~ writes the
-Outlook item from the mailbox itself, beside each =.eml=, every property kept.
+Outlook item written of it beside that, every property kept. A contact is
+copied by ~e~ as a vCard (=.vcf=) and an appointment, a task or a journal entry
+as iCalendar (=.ics=); by ~m~ as an Outlook item, with the attachments and
+properties those files have no place for.
 
 A copy is named by when the message was sent and its subject, as in =2026-04-30
 0915 kea survey.msg=. A name already taken gets =(2)=, =(3)= and so on, and
@@ -66,7 +69,9 @@ deleted. Contacts and appointments are left out.
 are listed in, below its top folder. It asks for the file. =.pst= is added to a
 name without it, a name taken gets =(2)=, =(3)= and so on, and nothing is
 overwritten. It is written in the background, a file stopped half-way deleted,
-and never in an evidence directory. Contacts and appointments are left out.
+and never in an evidence directory. Contacts, appointments, tasks and journal
+entries go in too, from the Outlook item written of each, with all they hold:
+their properties, attachments and recipients.
 
 The new mailbox is written by the package's reader, shut in by Tuatara's
 sandbox as when a mailbox is read (chapter 3), into a directory of your cache
@@ -78,13 +83,15 @@ Each message is written from the Outlook item written of it as the mailbox was
 read: every property, recipient and attachment the mailbox gave it, a message
 attached to it with its own, and its named properties (Outlook's categories, a
 contact's addresses, an appointment's times and the rest) with what they stand
-for, given numbers of the new mailbox's own. A mailbox has numbers for 32,768
-names; past that, a property of a new name is left out, and the message line
-says how many were. A property with several values (categories, keywords)
-keeps each of them, and the filter fields =outlook ...= list each value. A
-message written in parts has the empty line after its headers, so other mail
-programs read it. A message whose date lies before 1900 or after 9999 is
-listed and opens with no date shown.
+for, given numbers of the new mailbox's own. A message attached deeper than
+=*outlook-nesting-limit*=, and an object embedded in a message, are not written:
+a short text in its place, called =NAME (not copied).txt=, says so. A mailbox
+has numbers for 32,768 names; past that, a property of a new name is left out,
+and the message line says how many were. A property with several values
+(categories, keywords) keeps each of them, and the filter fields =outlook ...=
+list each value. A message written in parts has the empty line after its
+headers, so other mail programs read it. A message whose date lies before 1900
+or after 9999 is listed and opens with no date shown.
 
 The mailbox is written as Microsoft's
 [[https://learn.microsoft.com/openspecs/office_file_formats/ms-pst/][MS-PST]]
@@ -94,7 +101,7 @@ MS-PST section 5.1), and every block and page has its check. The folders and
 tables Outlook needs to open it are there too (the top of the personal folders,
 deleted items and the search folders).
 
-A mailbox may be as large as 50 GB, the most Outlook takes as it is installed.
+A mailbox may be as large as 50 GiB, the most Outlook takes as it is installed.
 The maps of which parts of the file are taken are written where MS-PST puts
 them, however far the file goes (each allocation map, page map, free map and
 free page map), and the file is streamed to the drive as it is made. Read back,

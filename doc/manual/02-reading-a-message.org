@@ -31,6 +31,20 @@ In a message, ~h~ moves the cursor left, as everywhere.
 
 #+table: commands outlook-open-attachment-outside outlook-view-pages outlook-view-file-text
 
+** The text of a message
+
+A message's plain text is shown when it has one, else its HTML read as text.
+Links are followed by their addresses and pictures are named. Its markup is
+left out, and with it comments, scripts, styles and the title in the page's
+head, which no mail program shows as text of the message.
+
+HTML that is broken, by accident or on purpose, loses none of its text. A =<=
+that begins no tag (=price < 100=) is text, and so is a tag that never ends.
+A comment, a script or a style without an end hides what is after it in a mail
+program too, and so does a tag whose quoted value runs on over the markup after
+it: there the text says how many characters are not shown. What a =<xml>= or
+an =<object>= holds is shown as text. ~C-c t~ shows the file itself.
+
 ** Attachments
 
 ~RET~ on an attachment opens it in Tuatara from a copy only you can read.
@@ -78,9 +92,8 @@ the pictures it shows, written into a directory of your cache only you can read,
 and your fonts, read only.
 
 The program is named by =*outlook-page-program*=. The pages need poppler's
-=pdftoppm= too, as any PDF does. The packages that provide WeasyPrint are:
-=weasyprint= on Fedora, Debian and Ubuntu, =python-weasyprint= on Arch and
-=python3-weasyprint= on openSUSE.
+=pdftoppm= too, as any PDF does. The package that provides WeasyPrint is
+=weasyprint= on Fedora, Debian and Ubuntu, and =python-weasyprint= on Arch.
 
 ** Attachments earlier in a conversation
 
@@ -107,6 +120,3 @@ conversation and each reply adds 5, so a message whose index is the start of
 this one's is earlier in the same conversation. The links are read as the
 mailbox is listed and looked up in tables made once. Reading the earlier mails
 is part of reading the message, in the background.
-
-In a sample mailbox of 71 messages every message has a conversation index,
-none has =In-Reply-To= or =References=, and two find an earlier message.
