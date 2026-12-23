@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.73 and later</small>
+<small>for Tuatara 0.90.74 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -41,6 +41,7 @@ settings and commands are in chapters 21 and 22 of its manual.</p>
 <tr><th>Modal</th><th>Non-modal</th><th>Command</th><th>What it does</th></tr>
 </thead>
 <tbody>
+<tr><td>none</td><td><kbd>M-x forget-outlook</kbd></td><td><code>forget-outlook</code></td><td>Forget all outlook keeps, after asking: the labels of every mailbox, and in the cache what was read of mailboxes and the pages drawn of messages, but for those in use, as a mailbox still listed.</td></tr>
 <tr><td>none</td><td><kbd>C-c h</kbd></td><td><code>outlook-back-to-directory</code></td><td>Close the list of the mailbox, after asking, and list its directory with rimu, point on the mailbox: the messages written of it stay in the cache, as when it is closed any other way, until unused for <code>*cache-keep*</code>.</td></tr>
 <tr><td>none</td><td><kbd>C-c c</kbd></td><td><code>outlook-export</code></td><td>Open the menu of copying the messages marked in the mailbox's list, or with none marked the one on the current line, out: e as saved mail (.eml) and m as Outlook items (.msg) into a directory, b into one mbox file, p into a new Outlook mailbox (.pst), the directory or the file asked for then.</td></tr>
 <tr><td>none</td><td><kbd>M-x outlook-export-eml</kbd></td><td><code>outlook-export-eml</code></td><td>Copy the messages marked in the mailbox's list (m), or with none marked the one on the current line, out into a directory asked for, as saved mail (.eml).</td></tr>

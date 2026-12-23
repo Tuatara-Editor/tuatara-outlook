@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.73 and later</small>
+<small>for Tuatara 0.90.74 and later</small>
 <p class="tools"><a href="index.html">By chapter</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -22,7 +22,7 @@
 <main>
 <article>
 <h1>outlook Manual</h1>
-<p class="lead">for Tuatara 0.90.73 and later, every chapter on one page</p>
+<p class="lead">for Tuatara 0.90.74 and later, every chapter on one page</p>
 <p>This manual is written with modal editing on, first and foremost. Where a command also has a key that works with modal editing off, it is given as well, as the non-modal key.</p>
 <section class="chapter" id="01-what-outlook-is">
 <h1 id="01-what-outlook-is--what-outlook-is">What outlook is</h1>
@@ -48,7 +48,7 @@ or as a list of messages:</p>
 <tr><td></td><td>whom, how many attachments, the</td></tr>
 <tr><td></td><td>subject</td></tr>
 </tbody></table></div>
-<p>Rimu's preview shows them too. <kbd>M-x check-health</kbd> says what reads them here,
+<p>Rimu's preview shows them too. <kbd>M-x self-check</kbd> says what reads them here,
 and whether the program that draws a message as it looks (WeasyPrint) is found.</p>
 <h2 id="01-what-outlook-is--how-it-keeps-a-file-safe"><span class="num">1.2</span> How it keeps a file safe</h2>
 <p>A mailbox is read by the package itself, never by another program. The reader
@@ -567,6 +567,10 @@ then.</p>
 <tr><td></td><td>mailbox the file is of, which gets its labels back</td></tr>
 <tr><td></td><td>after they were forgotten.</td></tr>
 </tbody></table></div>
+<p><kbd>M-x forget-outlook</kbd> forgets the labels of every mailbox at once, and what was
+read of mailboxes and drawn of messages in the cache. It names the mailboxes and
+asks first. A mailbox still listed keeps what was read of it, and no mailbox
+file is touched.</p>
 <p>Each change is lines added to the mailbox's labels file, so labels another
 session put on meanwhile stay. When another session holds the file for more than
 a few seconds the change is not made, and the manager says for how many labels.</p>
@@ -587,6 +591,7 @@ labels, and how many were is said.</p>
 <tr><td>none</td><td><kbd>C-c f</kbd></td><td><code>outlook-labels-forget</code></td><td>Forget every label of the mailbox the current line is in, after saying how many labels and messages that is: its journal is deleted, and the mailbox starts without labels the next time it is opened.</td></tr>
 <tr><td>none</td><td><kbd>C-c e</kbd></td><td><code>outlook-labels-export</code></td><td>Write the labels of the mailbox the current line is in into a file, in the directory and under the name asked for (the mailbox's name and .labels at first): a plain text file holding the mailbox's SHA-256 sum, its file's name and, for each message, its identity and its labels, to be read back by C-c i; placed beside the mailbox, it is read as the mailbox's labels when none are kept.</td></tr>
 <tr><td>none</td><td><kbd>C-c i</kbd></td><td><code>outlook-labels-import</code></td><td>Read a file of a mailbox's labels, written by C-c e, and add them to the mailbox whose SHA-256 sum it holds: those it has already stay, and none is taken away.</td></tr>
+<tr><td>none</td><td><kbd>M-x forget-outlook</kbd></td><td><code>forget-outlook</code></td><td>Forget all outlook keeps, after asking: the labels of every mailbox, and in the cache what was read of mailboxes and the pages drawn of messages, but for those in use, as a mailbox still listed.</td></tr>
 </tbody></table></div>
 </section>
 <section class="chapter" id="06-copying-messages-out">
@@ -791,6 +796,7 @@ settings and commands are in chapters 21 and 22 of its manual.</p>
 <tr><th>Modal</th><th>Non-modal</th><th>Command</th><th>What it does</th></tr>
 </thead>
 <tbody>
+<tr><td>none</td><td><kbd>M-x forget-outlook</kbd></td><td><code>forget-outlook</code></td><td>Forget all outlook keeps, after asking: the labels of every mailbox, and in the cache what was read of mailboxes and the pages drawn of messages, but for those in use, as a mailbox still listed.</td></tr>
 <tr><td>none</td><td><kbd>C-c h</kbd></td><td><code>outlook-back-to-directory</code></td><td>Close the list of the mailbox, after asking, and list its directory with rimu, point on the mailbox: the messages written of it stay in the cache, as when it is closed any other way, until unused for <code>*cache-keep*</code>.</td></tr>
 <tr><td>none</td><td><kbd>C-c c</kbd></td><td><code>outlook-export</code></td><td>Open the menu of copying the messages marked in the mailbox's list, or with none marked the one on the current line, out: e as saved mail (.eml) and m as Outlook items (.msg) into a directory, b into one mbox file, p into a new Outlook mailbox (.pst), the directory or the file asked for then.</td></tr>
 <tr><td>none</td><td><kbd>M-x outlook-export-eml</kbd></td><td><code>outlook-export-eml</code></td><td>Copy the messages marked in the mailbox's list (m), or with none marked the one on the current line, out into a directory asked for, as saved mail (.eml).</td></tr>

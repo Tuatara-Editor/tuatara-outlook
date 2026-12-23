@@ -13,7 +13,7 @@
 <div class="site">
 <nav class="toc" id="contents" aria-label="Contents">
 <strong>outlook Manual</strong>
-<small>for Tuatara 0.90.73 and later</small>
+<small>for Tuatara 0.90.74 and later</small>
 <p class="tools"><a href="all.html">All on one page</a>
 <button type="button" class="theme" hidden>Dark</button></p>
 <input type="search" placeholder="Search the manual" aria-label="Search the manual">
@@ -143,6 +143,10 @@ then.</p>
 <tr><td></td><td>mailbox the file is of, which gets its labels back</td></tr>
 <tr><td></td><td>after they were forgotten.</td></tr>
 </tbody></table></div>
+<p><kbd>M-x forget-outlook</kbd> forgets the labels of every mailbox at once, and what was
+read of mailboxes and drawn of messages in the cache. It names the mailboxes and
+asks first. A mailbox still listed keeps what was read of it, and no mailbox
+file is touched.</p>
 <p>Each change is lines added to the mailbox's labels file, so labels another
 session put on meanwhile stay. When another session holds the file for more than
 a few seconds the change is not made, and the manager says for how many labels.</p>
@@ -163,6 +167,7 @@ labels, and how many were is said.</p>
 <tr><td>none</td><td><kbd>C-c f</kbd></td><td><code>outlook-labels-forget</code></td><td>Forget every label of the mailbox the current line is in, after saying how many labels and messages that is: its journal is deleted, and the mailbox starts without labels the next time it is opened.</td></tr>
 <tr><td>none</td><td><kbd>C-c e</kbd></td><td><code>outlook-labels-export</code></td><td>Write the labels of the mailbox the current line is in into a file, in the directory and under the name asked for (the mailbox's name and .labels at first): a plain text file holding the mailbox's SHA-256 sum, its file's name and, for each message, its identity and its labels, to be read back by C-c i; placed beside the mailbox, it is read as the mailbox's labels when none are kept.</td></tr>
 <tr><td>none</td><td><kbd>C-c i</kbd></td><td><code>outlook-labels-import</code></td><td>Read a file of a mailbox's labels, written by C-c e, and add them to the mailbox whose SHA-256 sum it holds: those it has already stay, and none is taken away.</td></tr>
+<tr><td>none</td><td><kbd>M-x forget-outlook</kbd></td><td><code>forget-outlook</code></td><td>Forget all outlook keeps, after asking: the labels of every mailbox, and in the cache what was read of mailboxes and the pages drawn of messages, but for those in use, as a mailbox still listed.</td></tr>
 </tbody></table></div>
 <div class="node end"><span>Previous: <a href="04-searching-and-filtering.html">Searching and filtering a mailbox</a></span><span>Next: <a href="06-copying-messages-out.html">Copying messages out</a></span><span>Up: <a href="index.html">Contents</a></span></div>
 </article>
