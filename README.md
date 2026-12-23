@@ -29,7 +29,7 @@ command and setting.
 
 ## What it needs
 
-- Tuatara 0.90.73 or later.
+- Tuatara 0.90.74 or later.
 - bubblewrap, to read a mailbox. Tuatara needs it for every file from outside.
 - WeasyPrint and poppler (its `pdftoppm`), only to see a message as it looks
   (`C-c p`).
@@ -53,7 +53,7 @@ command and setting.
 
 4. **Save** with `C-x C-s`, **quit** with `C-x C-c`, and **start Tuatara
    again**. Answer `y` when it asks whether to load outlook; it asks once.
-5. **Check it**: `M-x check-health` says whether WeasyPrint is found; then open
+5. **Check it**: `M-x self-check` says whether WeasyPrint is found; then open
    a `.msg`, `.eml` or `.pst` file.
 
 ## One-letter keys

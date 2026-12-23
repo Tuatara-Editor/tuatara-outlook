@@ -12,7 +12,7 @@ fetched; internet mail (encoded words, quoted-printable,
 base64, parts within parts, a boundary that never comes); attachments opened from private copies, the
 original untouched; mailboxes read by the package's own reader in either format and every encoding, as
 listed, written out and copied into new mailboxes, damaged ones read to the end saying what was wrong;
-previews, health and load-package.")
+previews, self-check and load-package.")
 
 ;;; A compound file written, for the tests
 
@@ -2308,7 +2308,7 @@ picture; and a message of neither."
   ;; access time kept and the copy gone after
   (with-test-directory (dir)
     (let ((pst (pst-test-write (namestring dir) "archive.pst" 2)))
-      (has (outlook::outlook-health-words) "mailboxes (.pst, .ost) by Tuatara")
+      (has (outlook::outlook-self-check-words) "mailboxes (.pst, .ost) by Tuatara")
       (has (outlook::mailbox-preview-words "archive.pst" 2048) "it is read and its folders and messages listed")
       (sb-posix:utimes pst 946681200 946681200)
       (multiple-value-bind (f editor) (outlook-session pst (list (lambda () nil)))
@@ -2366,7 +2366,7 @@ picture; and a message of neither."
   ;; the package's views and preview in place
   (true (member 'outlook::mail-visit tuatara.defaults::*file-views*))
   (true (member 'outlook::outlook-preview-text tuatara.defaults::*preview-text-functions*))
-  (true (member 'outlook::outlook-health-words tuatara.defaults::*health-decoder-functions*)))
+  (true (member 'outlook::outlook-self-check-words tuatara.defaults::*self-check-decoder-functions*)))
 
 (define-test (outlook shared-and-deep)
   ;; an entry two storages name belongs to the first alone, and streams coming to more than twice the file
@@ -5153,6 +5153,154 @@ adding a line to the journal named JOURNAL waits that long for its lock."
         (false (member journal outlook::*mailbox-labels-forgetting* :test #'string=))
         (false (probe-file (tuatara.io:path-join (outlook::mailbox-label-directory) journal)))
         (tuatara.buffer:kill-buffer manager)))))
+
+(define-test (outlook forget-outlook-forgets-labels-and-what-was-read)
+  ;; the labels of every mailbox and the mailboxes read go, one still in use stays, and labelling is let go again
+  (with-fresh-state
+    (let* ((sum (manager-test-sum)) (asked nil)
+           (journal (tuatara:path-join (outlook::mailbox-label-directory) (outlook::mailbox-labels-name sum)))
+           (free (tuatara:make-cache-entry "mailbox" (outlook::mailbox-cache-key sum) "free.pst"))
+           (busy (tuatara:make-cache-entry "mailbox" "forget-busy" "busy.pst" :user :someone)))
+      (unwind-protect
+           (progn
+             (tuatara:state-journal-append journal (list (outlook::mailbox-label-line "+" "seized" "X")))
+           (sb-int:encapsulate 'tuatara:yes-or-no-p* 'answered
+                               (lambda (function prompt &key details &allow-other-keys)
+                                 (declare (ignore function prompt))
+                                 (setf asked details)
+                                 t))
+             (auto-save-session (list (format nil "M-x ~a RET" (typed-keys "forget-outlook"))
+                                      (list :until (lambda () (and (not (probe-file journal)) (not (probe-file free))
+                                                                   (null outlook::*mailbox-labels-forgetting*)))
+                                            20)))
+             (true (search "in use stay" asked) "~a" asked)
+             (false (probe-file journal))
+             (false (probe-file free))
+             (true (probe-file busy))
+             (is equal '() outlook::*mailbox-labels-forgetting*))
+        (sb-int:unencapsulate 'tuatara:yes-or-no-p* 'answered)
+        (tuatara.defaults::stop-using-cache-directory busy :someone)
+        (ignore-errors (tuatara:delete-tree busy))))))
+
+(define-test (outlook a-forgotten-journal-is-not-made-again)
+  ;; a mailbox read while another session deletes its journal, whose lock it holds: nothing is written after, neither
+  ;; which mailbox it is nor labels carried to new identities, and what was read of it is not shown
+  (with-fresh-state
+    (with-test-directory (dir)
+      (multiple-value-bind (list job) (manager-test-mailbox dir "one/" (manager-test-sum) '(("First" "before")))
+        (let* ((path (outlook::mailbox-labels-path job))
+               (carried (list (outlook::mailbox-label-line "-" "before" "old")
+                              (outlook::mailbox-label-line "+" "before" "new"))))
+          (flet ((after-the-deletion (function)
+                   ;; FUNCTION's work, begun while the journal is there, gets the lock once it is deleted
+                   (let ((fd (tuatara.io:open-lock-file (concatenate 'string path ".lock"))) (thread nil))
+                     (setf thread (sb-thread:make-thread (lambda () (ignore-errors (funcall function)))))
+                     (sleep 0.2)
+                     (delete-file path)
+                     (sb-posix:close fd)
+                     (sb-thread:join-thread thread :timeout 10))))
+            (after-the-deletion (lambda () (outlook::mailbox-note-mailbox job nil)))
+            (false (probe-file path))
+            (tuatara:state-journal-append path (list (outlook::mailbox-label-line "+" "before" "old")))
+            (after-the-deletion (lambda () (outlook::mailbox-journal-add job carried)))
+            (false (probe-file path)))
+          ;; forgotten, and another label put on since: the old one is not carried back
+          (tuatara:state-journal-append path (list (outlook::mailbox-label-line "+" "other" "one")))
+          (let ((lines (tuatara:state-journal-lines path)))
+            (false (outlook::mailbox-labels-carried-still-p carried lines))
+            (true (outlook::mailbox-labels-carried-still-p
+                   carried (cons (outlook::mailbox-label-line "+" "before" "old") lines))))
+          (true (plusp (hash-table-count (outlook::mailbox-job-labels job))))
+          (outlook::mailbox-drop-forgotten-labels job)
+          (true (plusp (hash-table-count (outlook::mailbox-job-labels job))) "kept while its journal is there")
+          (delete-file path)
+          (outlook::mailbox-drop-forgotten-labels job)
+          (is = 0 (hash-table-count (outlook::mailbox-job-labels job))))
+        (tuatara.buffer:kill-buffer list)))))
+
+(define-test (outlook labels-changed-while-asked-are-waited-for)
+  ;; work a label manager began while the question to forget was asked: nothing is forgotten
+  (with-test-directory (dir)
+    (let* ((sum (manager-test-sum)) (release (sb-thread:make-semaphore)) (forgetting :not-asked)
+           (path (tuatara.io:path-join (outlook::mailbox-label-directory) (outlook::mailbox-labels-name sum))))
+      (tuatara.buffer:kill-buffer (manager-test-mailbox dir "one/" sum *manager-test-labelled*))
+      (let ((manager (manager-test-open)))
+        (sb-int:encapsulate 'tuatara:yes-or-no-p* 'answered
+                            (lambda (function prompt &key &allow-other-keys)
+                              (declare (ignore function prompt))
+                              (setf forgetting :asked)
+                              (outlook::mailbox-labels-start manager "reading a file"
+                                                             (lambda () (sb-thread:wait-on-semaphore release) nil))
+                              t))
+        (unwind-protect
+             (manager-test-keys manager (manager-test-go manager sum nil) "C-c f"
+                                (lambda ()
+                                  (when (eq forgetting :asked)
+                                    (setf forgetting outlook::*mailbox-labels-forgetting*))
+                                  (sb-thread:signal-semaphore release)))
+          (sb-int:unencapsulate 'tuatara:yes-or-no-p* 'answered)
+          (sb-thread:signal-semaphore release))
+        (is equal '() forgetting)
+        (wait-for-mailbox-labels)
+        (true (probe-file path))
+        (tuatara.buffer:kill-buffer manager)))))
+
+(define-test (outlook forget-outlook-clears-open-lists-and-waits)
+  ;; labels being changed are waited for, nothing deleted; then an open list shows none, with no label manager open
+  (with-fresh-state
+    (with-test-directory (dir)
+      (let* ((sum (manager-test-sum)) (journal (outlook::mailbox-labels-name sum))
+             (path (tuatara:path-join (outlook::mailbox-label-directory) journal))
+             (release (sb-thread:make-semaphore)))
+        (multiple-value-bind (list job) (manager-test-mailbox dir "one/" sum '(("First" "before")))
+          (let ((manager (manager-test-open)))
+            (sb-int:encapsulate 'tuatara:yes-or-no-p* 'answered (constantly t))
+            (flet ((forget-until (test &optional (then (constantly t)))
+                     (auto-save-session (list (format nil "M-x ~a RET" (typed-keys "forget-outlook"))
+                                              (list :until test 20)
+                                              (list :until (lambda () (funcall then) t))))))
+              (unwind-protect
+                   (progn
+                     (outlook::mailbox-labels-start manager "reading a file"
+                                                    (lambda () (sb-thread:wait-on-semaphore release) nil))
+                     (forget-until (lambda () (search "Wait: reading a file"
+                                                      (tuatara.buffer:buffer-string
+                                                       (tuatara.command::messages-buffer))))
+                                   (lambda ()
+                                     (true (probe-file path))
+                                     (sb-thread:signal-semaphore release)))
+                     (wait-for-mailbox-labels)
+                     (tuatara.buffer:kill-buffer manager)
+                     (true (plusp (hash-table-count (outlook::mailbox-job-labels job))))
+                     (forget-until (lambda () (and (not (probe-file path))
+                                                   (null outlook::*mailbox-labels-forgetting*))))
+                     (is = 0 (hash-table-count (outlook::mailbox-job-labels job)))
+                     (false (search "before" (tuatara.buffer:buffer-string list))))
+                (sb-int:unencapsulate 'tuatara:yes-or-no-p* 'answered)
+                (tuatara.buffer:kill-buffer list)))))))))
+
+(define-test (outlook labels-changed-for-a-killed-manager-are-waited-for)
+  ;; a label manager killed while it changes labels: nothing is forgotten till it is done, from a new one either
+  (with-fresh-state
+    (with-test-directory (dir)
+      (let* ((sum (manager-test-sum)) (release (sb-thread:make-semaphore)) (manager nil))
+        (tuatara.buffer:kill-buffer (manager-test-mailbox dir "one/" sum '(("First" "before"))))
+        (setf manager (manager-test-open))
+        (true (outlook::mailbox-labels-at-rest-p))
+        (outlook::mailbox-labels-start manager "reading a file"
+                                       ;; as an import inside a call that is not cut short
+                                       (lambda ()
+                                         (sb-sys:without-interrupts (sb-thread:wait-on-semaphore release))
+                                         nil))
+        (unwind-protect
+             (progn
+               (tuatara.buffer:kill-buffer manager)
+               (with-messages-said (messages)
+                 (false (outlook::mailbox-labels-at-rest-p))
+                 (true (search "Wait: reading a file" (messages)) "~a" (messages))))
+          (sb-thread:signal-semaphore release))
+        (wait-for-mailbox-labels)
+        (true (outlook::mailbox-labels-at-rest-p))))))
 
 (define-test (outlook commands-and-modes-carry-the-package-name)
   (flet ((bound (mode keys)

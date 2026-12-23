@@ -1,17 +1,17 @@
-;;;; install.lisp --- The outlook package put in place: its views, keys, preview and health.
+;;;; install.lisp --- The outlook package put in place: its views, keys, preview and self-check.
 ;;;; Copyright (C) 2026 Michael A Jones.  GPL-3.0-or-later; see LICENSE.
 ;;;;
 ;;;; A package, not part of the editor: loaded by (load-package "outlook") in
 ;;;; the init file. Once loaded, an Outlook item (.msg), a saved mail (.eml)
 ;;;; and an Outlook mailbox (.pst, .ost) opened are shown as messages and as
-;;;; a list of them; rimu's preview shows them too, and M-x check-health
+;;;; a list of them; rimu's preview shows them too, and M-x self-check
 ;;;; says what reads them here.
 
 (in-package #:outlook)
 
 (defun install-outlook ()
   "Have messages and mailboxes visited shown as such (MAIL-VISIT,
-MAILBOX-VISIT) and previewed in rimu, their C-c keys bound, and check-health told
+MAILBOX-VISIT) and previewed in rimu, their C-c keys bound, and self-check told
 what reads them."
   (buttons-in-mode 'outlook-view-mode "a message (an Outlook item, a saved mail, a message of a mailbox)")
   (define-keys (mode-keymap 'outlook-view-mode) '(("C-c o" outlook-open-attachment-outside)
@@ -41,6 +41,6 @@ what reads them."
   (pushnew 'mailbox-visit *file-views*)
   (pushnew 'mailbox-visit *sandboxed-file-views*)
   (pushnew 'outlook-preview-text *preview-text-functions*)
-  (pushnew 'outlook-health-words *health-decoder-functions*))
+  (pushnew 'outlook-self-check-words *self-check-decoder-functions*))
 
 (install-outlook)

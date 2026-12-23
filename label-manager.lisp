@@ -179,14 +179,33 @@ what is, and say so while the labels are still being read for the first time."
           (*mailbox-labels-forgetting* (message "Wait: the labels of a mailbox are being forgotten") nil)
           (t t))))
 
+(defvar *mailbox-labels-manager-jobs* '()
+  "The jobs of label managers, those of a manager killed since among them; the
+ones that have ended are let go of when it is next read
+\(MAILBOX-LABELS-JOBS-RUNNING).")
+
+(defun mailbox-labels-jobs-running ()
+  "The jobs of label managers, open or killed, that still run."
+  (setf *mailbox-labels-manager-jobs* (remove-if-not #'job-running-p *mailbox-labels-manager-jobs*)))
+
+(defun mailbox-labels-at-rest-p ()
+  "True when no label manager, open or killed, is changing or reading labels and
+none are being forgotten; otherwise say what is being done."
+  (let ((working (first (mailbox-labels-jobs-running))))
+    (cond (working (message "Wait: ~a" (mailbox-labels-manager-job-words working)) nil)
+          (*mailbox-labels-forgetting* (message "Wait: the labels of a mailbox are being forgotten") nil)
+          (t t))))
+
 (defun mailbox-labels-start (list words action)
   "Have ACTION, a function of no arguments that changes labels and gives the
 words to say of it (or NIL), done in the background for the label manager
 LIST, WORDS saying what is being done in the meantime. Returns true, or false,
 said, when something is being done already."
   (when (mailbox-labels-free-p list)
-    (start-job-thread (make-mailbox-labels-manager-job list words action (mailbox-open-lists))
-                      #'mailbox-labels-manager-work :name "tuatara mailbox labels manager")
+    (mailbox-labels-jobs-running)
+    (push (start-job-thread (make-mailbox-labels-manager-job list words action (mailbox-open-lists))
+                            #'mailbox-labels-manager-work :name "tuatara mailbox labels manager")
+          *mailbox-labels-manager-jobs*)
     (mailbox-labels-render list :keep)
     t))
 
@@ -503,12 +522,15 @@ It is done in the background."
   (let ((journal (mailbox-labels-line)) (list (current-buffer)))
     (when journal
       (let ((set (mailbox-label-set-named journal)))
-        (when (and set (mailbox-labels-free-p list)
+        ;; a manager killed while it changes labels goes on, and would make the journal again
+        (when (and set (mailbox-labels-at-rest-p)
                    (yes-or-no-p*
                     (format nil "Forget the ~:d label~:p on ~:d message~:p?"
                             (length (mailbox-label-set-labels set)) (mailbox-label-set-messages set))
                     :details (format nil "Of ~a~:[~;, deleted items among them~]."
-                                     (mailbox-label-set-title set) (mailbox-label-set-deleted set))))
+                                     (mailbox-label-set-title set) (mailbox-label-set-deleted set)))
+                   ;; and nothing begun while the question was asked
+                   (mailbox-labels-at-rest-p))
           ;; no label is put on the mailbox till the journal is gone, as it would make one again
           (push journal *mailbox-labels-forgetting*)
           (forget-state-journal
@@ -520,7 +542,8 @@ It is done in the background."
                               "The labels are being changed by another session")))
                (if (live-buffer-p list)
                    (mailbox-labels-start list "reading the labels" (lambda () words))
-                   (message "~a" words)))))
+                   (progn (mailbox-show-labels-forgotten (list journal))
+                          (message "~a" words))))))
           (mailbox-labels-render list :keep))
         (unless set (message "~a" (mailbox-labels-gone-words)))))))
 
@@ -634,3 +657,47 @@ background."
          (sum (and here (mailbox-label-set-sum here))))
     (when path
       (mailbox-labels-start (current-buffer) "reading a file" (lambda () (mailbox-import-labels path sum))))))
+
+(defun mailbox-journals-to-forget ()
+  "The mailboxes with labels kept, as FORGET-KEPT-FILES takes them: a list for
+each, its title and its journal. Reads every journal, so it is called in the
+background."
+  (loop for set in (mailbox-label-sets)
+        collect (list (format nil "labels of ~a" (mailbox-label-set-title set))
+                      (path-join (mailbox-label-directory) (mailbox-label-set-journal set)))))
+
+(defun mailbox-show-labels-forgotten (journals)
+  "Show the lists of mailboxes open whose labels are kept in JOURNALS, names,
+without labels, those whose journal is still there left as they are."
+  (loop for (buffer journal) in (mailbox-open-lists)
+        for mailbox = (buffer-local buffer 'mailbox-job)
+        when (and (member journal journals :test #'string=)
+                  (null (path-stamp (mailbox-labels-path mailbox) :failure nil)))
+          do (setf (mailbox-job-labels mailbox) (make-hash-table :test 'equal))
+             (mailbox-render buffer mailbox :keep)
+             (mailbox-refilter-labels buffer)))
+
+(define-command forget-outlook (:cursors :once)
+  "Forget all outlook keeps, after asking: the labels of every mailbox, and in
+the cache what was read of mailboxes and the pages drawn of messages, but for
+those in use, as a mailbox still listed. No mailbox is touched, nor any file of
+labels copied out; a mailbox is read anew the next time it is opened.
+\\[outlook-labels-forget] in the label manager forgets the labels of one
+mailbox, and \\[outlook-labels-export] copies them out first."
+  (let ((forgetting '()))
+    (forget-kept-files "all outlook keeps"
+                       :journals 'mailbox-journals-to-forget
+                       :cache '("mailboxes/" "mail-pages/" "mailbox-export/")
+                       ;; no label is put on a mailbox till its journal is gone, as it would make one again
+                       :before (lambda (paths)
+                                 (when (mailbox-labels-at-rest-p)
+                                   (setf forgetting (mapcar #'native-file-name paths)
+                                         *mailbox-labels-forgetting* forgetting)
+                                   t))
+                       :after (lambda ()
+                                (setf *mailbox-labels-forgetting*
+                                      (set-difference *mailbox-labels-forgetting* forgetting :test #'string=))
+                                (mailbox-show-labels-forgotten forgetting)
+                                (dolist (buffer (buffer-list))
+                                  (when (typep (buffer-major-mode buffer) 'outlook-label-manager-mode)
+                                    (mailbox-labels-start buffer "reading the labels" (constantly nil))))))))

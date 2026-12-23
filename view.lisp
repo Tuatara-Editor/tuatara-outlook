@@ -643,7 +643,7 @@ A message of plain text alone looks as it is shown."
                     *outlook-page-program*))
           (t (start-job-thread (make-mail-pages-job buffer mail) #'mail-pages-ready :name "tuatara mail pages")))))
 
-;;; Opening, previews, health
+;;; Opening, previews, self-check
 
 (defun mail-visit (path show)
   "Show an Outlook item (.msg) or a saved mail (.eml) visited at PATH as a
@@ -686,8 +686,8 @@ read it; NIL for any other file, and for a file Tuatara may not read itself
                  (mail-brief-text (if (eq kind :ole) (msg-read all :brief t) (eml-read all :brief t))))
              (error (e) (format nil "~a could not be read as a message: ~a" name e)))))))
 
-(defun outlook-health-words ()
-  "What reads Outlook's files here, as \\[check-health] says it."
+(defun outlook-self-check-words ()
+  "What reads Outlook's files here, as \\[self-check] says it."
   (format nil "Outlook items (.msg), saved mail (.eml) and mailboxes (.pst, .ost) by Tuatara; ~a"
-          (program-health-words "messages as they look" (sandbox-find-program *outlook-page-program*)
-                                "install weasyprint")))
+          (program-self-check-words "messages as they look" (sandbox-find-program *outlook-page-program*)
+                                    "install weasyprint")))

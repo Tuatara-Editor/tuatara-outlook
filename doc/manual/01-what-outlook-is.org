@@ -26,7 +26,7 @@ or as a list of messages:
 |                                     | whom, how many attachments, the        |
 |                                     | subject                                |
 
-Rimu's preview shows them too. ~M-x check-health~ says what reads them here,
+Rimu's preview shows them too. ~M-x self-check~ says what reads them here,
 and whether the program that draws a message as it looks (WeasyPrint) is found.
 
 ** How it keeps a file safe

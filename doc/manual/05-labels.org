@@ -128,6 +128,11 @@ then.
 |                   | mailbox the file is of, which gets its labels back     |
 |                   | after they were forgotten.                             |
 
+~M-x forget-outlook~ forgets the labels of every mailbox at once, and what was
+read of mailboxes and drawn of messages in the cache. It names the mailboxes and
+asks first. A mailbox still listed keeps what was read of it, and no mailbox
+file is touched.
+
 Each change is lines added to the mailbox's labels file, so labels another
 session put on meanwhile stay. When another session holds the file for more than
 a few seconds the change is not made, and the manager says for how many labels.
@@ -140,4 +145,4 @@ and control characters in it become spaces. Its lines that make no sense, or
 name no message as outlook does, are left out, as are those past 1,000,000
 labels, and how many were is said.
 
-#+table: commands outlook-label-open outlook-label-rename outlook-labels-forget outlook-labels-export outlook-labels-import
+#+table: commands outlook-label-open outlook-label-rename outlook-labels-forget outlook-labels-export outlook-labels-import forget-outlook

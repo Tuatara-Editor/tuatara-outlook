@@ -936,7 +936,7 @@ told so (MAILBOX-CARRY-LABELS)."
         (setf (mailbox-job-labels job) table (mailbox-job-labels-source job) source)
         (let ((carried (mailbox-carry-labels (mailbox-job-folders job) table)))
           (when (and carried kept)
-            (state-journal-append (mailbox-labels-path job) carried)))
+            (mailbox-journal-add job carried (lambda (lines) (mailbox-labels-carried-still-p carried lines)))))
         (when (eq source :beside)
           (push (format nil "Labels read from ~a beside the mailbox, read only~[~:;; ~:*~:d line~:p passed over~]"
                         (native-file-name (mailbox-beside-path (mailbox-job-path job))) bad)
@@ -1055,7 +1055,9 @@ name of another field, that field's values, each on a line
         (t (mailbox-item-field-text item part))))
 
 (defmethod job-take-in ((job mailbox-job))
-  "List what the mailbox held, or say why it could not be read."
+  "List what the mailbox held, or say why it could not be read. Labels forgotten
+while it was read are not shown."
+  (mailbox-drop-forgotten-labels job)
   (show-reading-result job (mailbox-job-path job) (lambda (buffer) (mailbox-render buffer job))))
 
 (defun mailbox-buffer (native)

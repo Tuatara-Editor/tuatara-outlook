@@ -318,19 +318,52 @@ made no sense, and words about a file beside it passed over."
   "The path of the labels journal of JOB, a mailbox read."
   (path-join (mailbox-label-directory) (mailbox-job-labels-name job)))
 
+(defvar *mailbox-labels-forgetting* '()
+  "The journals being forgotten by the label manager (OUTLOOK-LABELS-FORGET)
+that a job in the background has not finished with: no label is put on their
+mailboxes meanwhile, as it would make a journal again.")
+
+(defun mailbox-journal-add (job lines &optional (still-p (constantly t)))
+  "Add LINES to the labels journal of JOB, a mailbox just read, when it is there
+and STILL-P, called with the journal's lines as MAILBOX-REPLAY-LABELS takes them,
+is true. Both are asked holding the journal's lock, so that a journal forgotten
+since it was read, by any session, is not made again. Waits for the lock a few
+seconds, and leaves LINES out when it is not had."
+  (let ((path (mailbox-labels-path job)))
+    (state-journal-change path
+                          (lambda (each-line)
+                            (and (path-stamp path :failure nil) (funcall still-p each-line) lines))
+                          :pieces t)))
+
+(defun mailbox-labels-carried-still-p (carried lines)
+  "True when every label CARRIED, lines of MAILBOX-CARRY-LABELS, takes off an
+earlier identity is on it still in LINES, the journal's: else it was changed, or
+forgotten and begun again, since it was read."
+  (let ((table (mailbox-replay-labels lines)))
+    (loop for line in carried
+          always (multiple-value-bind (sign label identity) (mailbox-label-line-fields line)
+                   (or (eql sign #\+) (member label (gethash identity table) :test #'string=))))))
+
+(defun mailbox-drop-forgotten-labels (job)
+  "Take from JOB, a mailbox read, the labels read from a journal that is gone since."
+  (when (and (eq (mailbox-job-labels-source job) :state)
+             (null (path-stamp (mailbox-labels-path job) :failure nil)))
+    (setf (mailbox-job-labels job) (make-hash-table :test 'equal))))
+
 (defun mailbox-note-mailbox (job meta)
   "Add a line to the labels journal of JOB, a mailbox just read, telling what
 mailbox it is (MAILBOX-META-LINE) when META, what the journal told before
 (MAILBOX-JOURNAL-META), is not what it now is: another name, path, size or
 sum, or none. When its labels last changed stays as it was. Nothing is
-written for a mailbox that has no journal; a lock not had in a few seconds
-leaves it for the next time."
+written for a mailbox that has no journal, or none any more
+\(MAILBOX-JOURNAL-ADD); a lock not had in a few seconds leaves it for the next
+time."
   (let* ((now (mailbox-journal-meta (list (mailbox-meta-line job 0))))
          (path (mailbox-labels-path job)))
     (unless (equal (subseq now 0 4) (and meta (subseq meta 0 4)))
-      (state-journal-append path (list (mailbox-meta-line job (or (fifth meta)
-                                                                  (ignore-errors (file-write-date path))
-                                                                  0)))))))
+      (mailbox-journal-add job (list (mailbox-meta-line job (or (fifth meta)
+                                                                (ignore-errors (file-write-date path))
+                                                                0)))))))
 
 (defun mailbox-keep-labels (job lines)
   "Have LINES, changes to the labels of JOB, a mailbox read, added to its
@@ -367,11 +400,6 @@ the messages labelled."
     (maphash (lambda (identity labels) (declare (ignore identity)) (dolist (l labels) (pushnew l seen :test #'string=)))
              (mailbox-job-labels job))
     (sort seen #'string<)))
-
-(defvar *mailbox-labels-forgetting* '()
-  "The journals being forgotten by the label manager (OUTLOOK-LABELS-FORGET)
-that a job in the background has not finished with: no label is put on their
-mailboxes meanwhile, as it would make a journal again.")
 
 (defun mailbox-labelled-items ()
   "The mailbox read for the list here and the messages a label command acts
