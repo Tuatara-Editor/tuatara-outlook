@@ -43,17 +43,42 @@ command and setting.
 ## Installing it, step by step
 
 1. **Install what it needs**, with the command for your system above.
-2. **Open your init file**: in Tuatara press `C-x C-f`, type
+2. **Trust the key that signs the package.** The package is signed, and Tuatara
+   takes it only when the key is in your keyring. This is done once for all
+   Tuatara-Editor packages. In a terminal, on the machine or in the container
+   where Tuatara runs, fetch the key and look at it:
+
+   ```sh
+   curl -fsS https://github.com/YardQuit.gpg -o ~/yardquit.asc
+   gpg --show-keys ~/yardquit.asc
+   ```
+
+   The fingerprint it shows must be this one, which gpg prints without the
+   spaces:
+
+   ```text
+   9938 B239 826B 8623 8AF8 FCD8 174D 492D DF3F 6B9D
+   ```
+
+   If it is another, stop. If it is this one, import the key:
+
+   ```sh
+   gpg --import ~/yardquit.asc
+   ```
+
+   If Tuatara has already refused the package for want of the key, run
+   `M-x package-update` after the import.
+3. **Open your init file**: in Tuatara press `C-x C-f`, type
    `~/.config/tuatara/init.lisp` and press `RET`.
-3. **Add this line** to it:
+4. **Add this line** to it:
 
    ```lisp
    (load-package "outlook" :source "https://github.com/Tuatara-Editor/tuatara-outlook")
    ```
 
-4. **Save** with `C-x C-s`, **quit** with `C-x C-c`, and **start Tuatara
+5. **Save** with `C-x C-s`, **quit** with `C-x C-c`, and **start Tuatara
    again**. Answer `y` when it asks whether to load outlook; it asks once.
-5. **Check it**: `M-x self-check` says whether WeasyPrint is found; then open
+6. **Check it**: `M-x self-check` says whether WeasyPrint is found; then open
    a `.msg`, `.eml` or `.pst` file.
 
 ## One-letter keys
@@ -72,7 +97,9 @@ git clone https://github.com/Tuatara-Editor/tuatara-outlook
 git -C tuatara-outlook verify-commit HEAD
 ```
 
-The second command checks who signed the last commit.
+The second command checks who signed the last commit. It needs the key from the
+installing steps in the keyring of this machine too. Copy `~/yardquit.asc` along
+with the directory, to check it on the other machine the same way.
 
 Copy the directory to the other machine, for instance to
 `~/tuatara-packages/tuatara-outlook`, install WeasyPrint and poppler there from
@@ -83,7 +110,7 @@ the system's own packages, and name the directory in the init file:
 ```
 
 Carrying over the compiled files as well, so the other machine skips the
-compiling, is in Tuatara's manual, chapter 19, "On a machine without
+compiling, is in Tuatara's manual, under Packages, "On a machine without
 internet".
 
 ## Credits
