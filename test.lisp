@@ -547,7 +547,7 @@ Epilogue.~%"
             tuatara.runtime:*jobs*)
       (some (lambda (b) (let ((view (tuatara.defaults::pdf-view-of b)))
                           (and view
-                               (or (tuatara.defaults::pdf-view-job view) (tuatara.defaults::pdf-view-text-job view)))))
+                               (or (tuatara.defaults::pdf-view-jobs view) (tuatara.defaults::pdf-view-text-job view)))))
             tuatara.defaults::*pdf-views*)))
 
 (defun outlook-session (path steps &key (width 120) (height 40) cell-pixels)
@@ -5173,7 +5173,7 @@ adding a line to the journal named JOURNAL waits that long for its lock."
                                       (list :until (lambda () (and (not (probe-file journal)) (not (probe-file free))
                                                                    (null outlook::*mailbox-labels-forgetting*)))
                                             20)))
-             (true (search "in use stay" asked) "~a" asked)
+             (true (search "in use stay" (princ-to-string asked)) "~a" asked)
              (false (probe-file journal))
              (false (probe-file free))
              (true (probe-file busy))
