@@ -37,6 +37,7 @@ command and setting.
 | System | Command |
 |---|---|
 | Fedora | `sudo dnf install bubblewrap weasyprint poppler-utils` |
+| openSUSE | `sudo zypper install bubblewrap python3-weasyprint poppler-tools` |
 | Ubuntu, Debian | `sudo apt install bubblewrap weasyprint poppler-utils` |
 | Arch, Omarchy | `sudo pacman -S bubblewrap python-weasyprint poppler` |
 
